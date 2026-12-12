@@ -1,7 +1,7 @@
-# RIS quiet versus active pilots
+# Spectral retries for RIS uplinks
 
-Replication materials for *Spectral Diversity for Decision-Directed Retries in RIS Uplinks With Correlated Interference* by W. S. Gao.
+Replication materials for *When Should a Receiver Change Its Spectral Weights? CRC-Gated Retries in RIS Uplinks* by W. S. Gao.
 
-Download [Supplementary Archive S1, Rev11](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/rev11-s1/RIS_Pilot_Gao_Rev11_S1.zip). The archive includes the simulation code, manuscript LaTeX, versioned environment, trajectory data, experiment counts and seed ledger, exact LoRaIQ replay windows, and scripts for the phase-projection and convergence checks. `READ_ME_FIRST.txt` gives the rerun commands. The LoRaIQ experiments replay recorded I/Q with a simulated RIS uplink. LoRaIQ attribution and terms are included with the subset.
+[Download Rev12 Supplementary Archive S1](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/rev12-s1/RIS_Pilot_Gao_Rev12_S1.zip) and verify the ZIP against [SHA256.txt](SHA256.txt). The archive contains the manuscript source, simulations, recorded waveform subset, packet failure masks and scripts for comparing retry order, thresholds and a trellis alternative. Start with READ_ME_FIRST.txt.
 
-[`SHA256.txt`](SHA256.txt) gives the SHA-256 digest of the tagged ZIP.
+The replay uses one recording session with simulated spatial propagation and RIS control. Attribution and terms accompany the waveform subset.
