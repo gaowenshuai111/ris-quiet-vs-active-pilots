@@ -1,14 +1,13 @@
-# CRC-Guided Paired Deviations: Rev32 replication
+# Paired Deviations: replication materials
 
-| Archive | Contents |
+| Download | Contents |
 | --- | --- |
-| [Main experiments: Rev28 S1](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/cb0421c484f64e1d67b01dfc3b444f8626dda763/RIS_Pilot_Gao_Rev28_S1.zip) | Unchanged archive used by Rev32 for the principal experiments. It contains the decoder, run instructions, simulation and replay scripts, archived results and timing records. Start with `READ_ME_FIRST.txt`. |
-| [Rev32 cutoff-expansion supplement](RIS_Pilot_Gao_Rev32_Cutoff_Check.zip) | Compiled-test sources, all-seed and fixed-seed references, per-radius node counts, raw timing, environment and run instructions. It can run the synthetic cutoff checks without S1. |
+| [Pinned main experiments (S1)](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/cb0421c484f64e1d67b01dfc3b444f8626dda763/RIS_Pilot_Gao_Rev28_S1.zip) | Unchanged main archive: decoder, simulation and replay scripts, archived results, commands and timing records. Start with `READ_ME_FIRST.txt`. |
+| [Exact- and near-tie checks](Paired_Deviations_Tie_Checks.zip) | Cutoff-expansion implementation, direct-CRC verification, per-radius node counts, near-tie sensitivity, raw timings and environment. The synthetic checks do not need S1. |
 
-## Rebuild the combined Rev32 ZIP
+## Full submission package
+Extract the tie-check ZIP and run `python build_full_bundle.py`. It retrieves the pinned S1 (or accepts the local S1 path) and recreates `Paired_Deviations_Replication.zip` byte for byte, without keeping a second copy of S1 on the default branch.
 
-The compact supplement avoids uploading a second copy of the main archive. Extract it and run `python build_full_bundle.py` to download the pinned S1 and recreate the **byte-for-byte** combined ZIP cited in the Rev32 paper. If the local S1 ZIP is already present, pass its path to the script instead.
+Full ZIP SHA-256: `db2c948a7803bf77052fadb3d82e351664a5b516fe9e56d14c4273d63e289fbb`.
 
-Combined ZIP SHA-256: `557dcd861d83a2e22b24d4e203bd4c19ef5707145eee098bb0be0e4cd5223510`.
-
-Check the two GitHub downloads against [SHA256.txt](SHA256.txt). Earlier snapshots remain in Git history. These results are software experiments, not a synchronized RIS hardware test.
+Use [SHA256.txt](SHA256.txt) to check the two repository downloads. Historical snapshots remain retrievable by their fixed commits and tags. These are simulations and software checks, not physical RIS validation.
