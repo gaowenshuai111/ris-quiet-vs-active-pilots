@@ -1,1 +1,2 @@
 e1c04ba4f28c27d9fbcea57404469a73a416c2b558e011ab7f7276dc9dd1c18d  RIS_Pilot_Gao_Rev28_S1.zip
+2b8bdc8a8daf19dbfc43e845cb4b989ad628838f16c9f2fb38310758b6aaf712  RIS_Pilot_Gao_Rev30_Tie_Check.zip
