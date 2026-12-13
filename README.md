@@ -14,6 +14,7 @@ Start with the [replication release](https://github.com/gaowenshuai111/ris-quiet
 | [Equal-deadline comparison](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Equal_Deadline.zip) | Matched polling and prefix-reuse L32 under enforced deadlines (Sec. V-D). |
 | [AR retry metric comparison](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_AR_Metric_Comparison.zip) | Matched W/AR search and decoder-only timings (Sec. V-F). |
 | [Delivery and deep-search diagnostics](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Delivery_and_Search_Diagnostics.zip) | All-arrival outcomes, matched six-arm timing and depth-limited attribution (Secs. V-A and V-H). |
+| [Interpretation audit and repeat sweeps](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Interpretation_Audit.zip) | Independent overlap counts, correct-delivery endpoints and raw repeat timings (Secs. V-A and V-H). |
 
 ## Pinned components and byte-exact reconstruction
 
