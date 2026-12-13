@@ -1,6 +1,10 @@
 # Manuscript verification notes
 
-This note records the latest technical recheck for *CRC-Guided Paired Deviations in Short Convolutional Decoding: A Four-State Study*. It does not replace the archived implementation, experimental data, or any checksums.
+This note records technical checks across revisions for *CRC-Guided Paired Deviations in Short Convolutional Decoding: A Four-State Study*. It does not replace the archived implementation, experimental data, or any checksums.
+
+## Current matched-radius and deadline checks
+
+The [pinned reproduction ZIP](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/8e9f81ee8c70721a27102c38a270ec2e5c9a580c/radius-deadline/Paired_Deviations_Radius_and_Deadline_Validation.zip) contains the locked same-radius comparison, raw outcomes and timing sweeps, an independent geometry and counting audit, and the trajectory-level reanalysis of the previously archived deadline runs. It neither changes the original Release nor reruns the historical deadline experiment.
 
 ## CRC candidate bounds and ties
 
@@ -36,4 +40,4 @@ At 1 dB, the algorithms differ by 42,679 correct deliveries. This is not an equa
 
 ## Timing provenance
 
-Figure 3(b) uses the archived Windows Rapid-C decoder benchmark. For the later optimized list, see the [stronger list baseline](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Stronger_List_Baseline.zip) and the [matched six-arm outcomes](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Delivery_and_Search_Diagnostics.zip). See the [repeat and classification audit](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Interpretation_Audit.zip) for the raw repeated sweeps and overlap counts. None of the decoder-only times measures receiver end-to-end throughput.
+The earlier Windows decoder-only timing figure uses the archived Windows Rapid-C decoder benchmark. For the later optimized list, see the [stronger list baseline](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Stronger_List_Baseline.zip) and the [matched six-arm outcomes](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Delivery_and_Search_Diagnostics.zip). See the [repeat and classification audit](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Interpretation_Audit.zip) for the raw repeated sweeps and overlap counts. None of the decoder-only times measures receiver end-to-end throughput.
