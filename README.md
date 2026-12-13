@@ -2,6 +2,8 @@
 
 Code, frozen inputs, and results for *CRC-Guided Paired Deviations in Short Convolutional Decoding: A Four-State Study*. Start with the main archive and the checks below. The [public Release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/paired-deviations-replication) retains the validation bundles.
 
+[Table-by-table reproduction index](publication-reproduction/README.md): exact archive checksums, calibration, and the complete recorded AWGN grid.
+
 ## Main manuscript and technical supplement
 
 | Download | Contents |
