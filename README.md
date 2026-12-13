@@ -2,6 +2,8 @@
 
 Start with the [replication release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/paired-deviations-replication). The main archive and published supplements each have a SHA-256 reported under Release Assets. The main four-state results and later decoder-only controls are separate.
 
+The [verification notes](VERIFICATION.md) cover the latest cutoff-tie replay, paired wrong-accept tests, and timing provenance, with links to the existing reproducible data.
+
 | Download | Contents |
 | --- | --- |
 | [Original complete replication ZIP](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Replication.zip) | Pinned main experiments and cutoff/near-tie checks. This archive is unchanged. |
