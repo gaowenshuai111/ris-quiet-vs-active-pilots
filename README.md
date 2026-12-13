@@ -19,6 +19,7 @@ The [verification notes](VERIFICATION.md) cover the latest cutoff-tie replay, pa
 | [Interpretation audit and repeat sweeps](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Interpretation_Audit.zip) | Independent overlap counts, correct-delivery endpoints and raw repeat timings (Secs. V-A and V-H). |
 | [Fresh-seed fixed-work control](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Fresh_Seed_Budget.zip) | Locked new seeds, shared CRC-tagged trellis, event-capped P8/P16 and L16/L32, and independent timing. |
 | [Mechanism and tagged deadline validation](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Mechanism_and_Deadline_Validation.zip) | Exact CRC product-trellis reference, changed-prefix syndrome checks and repeated tagged-list wall-clock limits. |
+| [Stopping, work-cost, and sampling sensitivity](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Sensitivity_Validation.zip) | Mailbox readiness versus strict finish, calibrated relative work, and finite-cohort probability-stratified CRC oracle. |
 
 ## Pinned components and byte-exact reconstruction
 
