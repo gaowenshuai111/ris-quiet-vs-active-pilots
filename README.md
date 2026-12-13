@@ -11,6 +11,9 @@ Start with the [replication release](https://github.com/gaowenshuai111/ris-quiet
 | [AWGN risk and quantization](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Reliability_Quantization.zip) | Paired CRC wrong-accept counts and fixed-seed versus cutoff-expansion tests at 3, 4, 6 and 8 bits. |
 | [Eight-state encoder transfer](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Eight_State_Validation.zip) | Direct-AWGN results and independent references for the octal (13,15) convolutional encoder; not the eight-state predictor. |
 | [Stronger L32 baseline](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Stronger_List_Baseline.zip) | Changed-prefix reuse and CRC-tag controls; exact candidate-order comparison and matched decoder timing. |
+| [Equal-deadline comparison](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Equal_Deadline.zip) | Matched polling and prefix-reuse L32 under enforced deadlines (Sec. V-D). |
+| [AR retry metric comparison](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_AR_Metric_Comparison.zip) | Matched W/AR search and decoder-only timings (Sec. V-F). |
+| [Delivery and deep-search diagnostics](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Delivery_and_Search_Diagnostics.zip) | All-arrival outcomes, matched six-arm timing and depth-limited attribution (Secs. V-A and V-H). |
 
 ## Pinned components and byte-exact reconstruction
 
