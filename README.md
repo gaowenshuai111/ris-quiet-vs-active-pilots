@@ -6,6 +6,7 @@ The [verification notes](VERIFICATION.md) cover the latest cutoff-tie replay, pa
 
 | Download | Contents |
 | --- | --- |
+| [Comparative validation](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Comparative_Validation.zip) | Measured policy frontier and timing repeats, same-pool seed-order and true-path diagnostics, W/AR and direct-channel controls, same-input precision, and matched-correct-delivery integrity. Includes protocols, code, raw results and checks. SHA-256: `bde72748585ba29ecf0bacdc683ad64bc5d1478680995cc80edfdcbc256ce983` |
 | [Original complete replication ZIP](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Replication.zip) | Pinned main experiments and cutoff/near-tie checks. This archive is unchanged. |
 | [Decoder checks and frozen inputs](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Decoder_Checks.zip) | Same-candidate CRC ablation, cooperative deadlines, and cutoff audit. Includes the Rapid-C and Rapid-D Linux fixtures used by later tests. |
 | [Windows replication and frozen inputs](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Windows_Replication_Results.zip) | Native Rapid-D rerun, Windows/Linux fixed-input equivalence, and the regenerated Windows fixture used by later tests. |
