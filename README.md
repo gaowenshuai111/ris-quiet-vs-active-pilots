@@ -54,3 +54,9 @@ The later checks are separate supplements and do not change that archive or its 
 [Download the numerical alignment audit](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/rapid-d-alignment/Rapid_D_Alignment.zip). SHA-256 4f4022d6b51af22536ddf8309a911a93d22cb7c928fbd2e27b4a4a911438183f
 
 This supplement pins the pilot matrices and spatial factors for seed 27004. The archived Linux record and native Windows run use different realizations. Aligning pilot eigenvector 4 and user-factor columns 7 and 11 reproduces all 6,912 archived Linux eligibility flags and tentative words on Windows. The procedure is retrospective. See the included README for verification.
+
+## Survivor-prefix reuse
+
+[Download the experiment archive](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/prefix-reuse-study/Survivor_Prefix_Reuse.zip) (SHA-256 702663298bdc7f03b066eef27788180371c5bbb8a7a17124168b3ce5635ba364).
+
+The two new cohorts use seeds 240200 and 240201. See the archive README for the paired three-deviation traversal and its indexed reference, direct reconstruction, and decoder timing. The linked inputs are distinct from the earlier 3,107-call cohort.
