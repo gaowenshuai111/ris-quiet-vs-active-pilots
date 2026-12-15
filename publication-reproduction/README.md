@@ -11,8 +11,8 @@ Names without a link below are assets of the linked Release. Relative links reso
 | [Survivor_Prefix_Reuse.zip](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/694496f16a460e4ad228829d3fe0e7015bb90e2f/Survivor_Prefix_Reuse.zip) | 702663298bdc7f03b066eef27788180371c5bbb8a7a17124168b3ce5635ba364 |
 | [Rapid_D_Alignment.zip](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/694496f16a460e4ad228829d3fe0e7015bb90e2f/Rapid_D_Alignment.zip) | 4f4022d6b51af22536ddf8309a911a93d22cb7c928fbd2e27b4a4a911438183f |
 | [Paired_Deviations_Windows_Replication_Results.zip](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Windows_Replication_Results.zip) | 9a09a7dbd69cb0d5dc8644d71f28b8a933633b977b9e991a8bacaecbf76c6800 |
-| `Frozen_R3_Confirmation.zip` (companion file) | 3791ff4a0f282dc66071e77cdf791c38ccb6e45fe9032c50ff5c512e31874c7a |
-| `R3_R4_Dyadic_Audit.zip` (companion file) | 5bbef7518964a237854675dee5bcc7eb8a264d17b8cfa82e5716608376378846 |
+| [Frozen_R3_Confirmation.zip](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/prefix-reuse-r25-replication/Frozen_R3_Confirmation.zip) | 3791ff4a0f282dc66071e77cdf791c38ccb6e45fe9032c50ff5c512e31874c7a |
+| [R3_R4_Dyadic_Audit.zip](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/prefix-reuse-r25-replication/R3_R4_Dyadic_Audit.zip) | 5bbef7518964a237854675dee5bcc7eb8a264d17b8cfa82e5716608376378846 |
 | Paired_Deviations_Replication.zip | db2c948a7803bf77052fadb3d82e351664a5b516fe9e56d14c4273d63e289fbb |
 | Paired_Deviations_Fresh_Seed_Budget.zip | 7bbbfdc07141c53c5eb90b2d1c1c7ce935cc2aded8704271852deaafb928825c |
 | [Paired_Deviations_Radius_and_Deadline_Validation.zip](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/8e9f81ee8c70721a27102c38a270ec2e5c9a580c/radius-deadline/Paired_Deviations_Radius_and_Deadline_Validation.zip) | 15a48d4c545f33fdc4114772372362e5edabe5ffb0c00be2c3b0bbe22c6fbc62 |
@@ -35,7 +35,7 @@ Nested archive hashes:
 
 ## Survivor-prefix reuse: replication map
 
-The Revision 25 companion packages supplement, not replace, the historical Release. The two new packages are pending public release; obtain them with the revision from the author. Tables III and S6 are **exploratory**; Tables IV and S7 use separate seeds under a local prospective lock. S8 tests arithmetic, not packet performance. Do not pool the samples.
+[Versioned replication assets](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/prefix-reuse-r25-replication) supplement, not replace, the historical Release. Tables III and S6 are **exploratory**; Tables IV and S7 use separate seeds under a local prospective lock. S8 tests arithmetic, not packet performance. Do not pool the samples.
 
 | Result | Source and checks |
 | --- | --- |
