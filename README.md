@@ -2,9 +2,11 @@
 
 Code, frozen inputs, and results for *CRC-Guided Deviations With Survivor-Prefix Reuse: A Four-State Study*. Start with the main archive and the checks below. The [public Release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/paired-deviations-replication) retains the validation bundles.
 
-[Table-by-table reproduction index](publication-reproduction/README.md): exact archive checksums, calibration, and the complete recorded AWGN grid.
+[Manuscript 32 / Supplement 20 reproduction map](publication-reproduction/rev32/README.md): current table numbers, checksums, and recount commands. The [Revision 32 reproduction release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/prefix-reuse-r32-replication) contains the Windows timing and eight-state records, not the paper files.
 
-[Survivor-prefix replication release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/prefix-reuse-r25-replication): the original exploratory Windows logs (Table III and S6), a separate frozen Linux follow-up (Table IV and S7) and the R3/R4 arithmetic audit (S8). The boundary examples show why agreement on the archived inputs is not a universal exact-arithmetic guarantee.
+[Historical table-by-table reproduction index](publication-reproduction/README.md): prior table numbers, archive checksums, calibration, and the complete recorded AWGN grid.
+
+[Historical Revision 25 survivor-prefix release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/prefix-reuse-r25-replication): the original exploratory Windows logs (Table III and S6), a separate frozen Linux follow-up (Table IV and S7) and the R3/R4 arithmetic audit (S8). The boundary examples show why agreement on the archived inputs is not a universal exact-arithmetic guarantee.
 
 ## Main manuscript and technical supplement
 
