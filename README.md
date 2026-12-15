@@ -4,7 +4,7 @@ Code, frozen inputs, and results for *CRC-Guided Deviations With Survivor-Prefix
 
 [Table-by-table reproduction index](publication-reproduction/README.md): exact archive checksums, calibration, and the complete recorded AWGN grid.
 
-[Survivor-prefix replication release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/prefix-reuse-r25-replication): the original exploratory Windows logs (Table III and S6), a separate frozen Linux follow-up (Table IV and S7) and the R3/R4 arithmetic audit (S8). The boundary examples show why agreement on the archived inputs is not a universal exact-arithmetic guarantee.
+Revision 25 replication index: the original exploratory Windows logs (Table III and S6), a separate frozen Linux follow-up (Table IV and S7) and the R3/R4 arithmetic audit (S8). The boundary examples show why agreement on the archived inputs is not a universal exact-arithmetic guarantee.
 
 ## Main manuscript and technical supplement
 
