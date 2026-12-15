@@ -48,3 +48,9 @@ db2c948a7803bf77052fadb3d82e351664a5b516fe9e56d14c4273d63e289fbb
 ```
 
 The later checks are separate supplements and do not change that archive or its checksum. LoRaIQ is recorded waveform replay through a simulated RIS, not over-the-air RIS hardware validation. Historical commits and tags remain available.
+
+## Rapid-D alignment
+
+[Download the numerical alignment audit](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/rapid-d-alignment/Rapid_D_Alignment.zip). SHA-256 4f4022d6b51af22536ddf8309a911a93d22cb7c928fbd2e27b4a4a911438183f
+
+This supplement pins the pilot matrices and spatial factors for seed 27004. The archived Linux record and native Windows run use different realizations. Aligning pilot eigenvector 4 and user-factor columns 7 and 11 reproduces all 6,912 archived Linux eligibility flags and tentative words on Windows. The procedure is retrospective. See the included README for verification.
