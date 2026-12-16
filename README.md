@@ -5,7 +5,7 @@
 - [Download the reproduction ZIP](publication-reproduction/reachability-r1/CRC_Reachability_Replication_R1.zip)
 - [Checksums and table-by-table instructions](publication-reproduction/reachability-r1/README.md)
 
-The current archive contains the code and recorded data for Table III and Tables S34–S35. Earlier archives and paper files are not bundled.
+The current archive contains the code and recorded data for Table III and Tables S34–S35. Earlier archives and paper files are not bundled. Identical root-level copies of the historical tie, alignment, and survivor-prefix ZIPs have been removed from the working branch; the checksum-pinned downloads in the archived section remain available.
 
 <details>
 <summary>Historical Paired Deviations and Survivor-Prefix Reuse experiments</summary>
