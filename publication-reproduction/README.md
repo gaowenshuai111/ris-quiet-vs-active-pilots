@@ -1,6 +1,8 @@
 # Replication map for Paired Deviations
 
-For Manuscript 32 and Technical Supplement 20, use the [current reproduction map](rev32/README.md). The table numbers below belong to earlier revisions. This historical index is retained for their archived evidence. The original [GitHub Release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/paired-deviations-replication), decoder code and raw records are unchanged. Commands below audit recorded outcomes unless explicitly labeled a decoder replay. Timings are host observations; reproducing counts or rescoring outputs does not require reproducing wall-clock durations.
+For the latest CRC Reachability Bounds manuscript (Table III, Tables S34–S35), start at the [new reproduction map](reachability-r1/README.md). The material below is historical.
+
+For Manuscript 32 and Technical Supplement 20, use the [historical reproduction map](rev32/README.md). The table numbers below belong to earlier revisions. This historical index is retained for their archived evidence. The original [GitHub Release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/paired-deviations-replication), decoder code and raw records are unchanged. Commands below audit recorded outcomes unless explicitly labeled a decoder replay. Timings are host observations; reproducing counts or rescoring outputs does not require reproducing wall-clock durations.
 
 ## Exact downloads
 

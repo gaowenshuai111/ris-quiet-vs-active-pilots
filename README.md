@@ -1,4 +1,14 @@
-# Paired Deviations: replication materials
+# Paired Deviations and CRC Reachability: replication materials
+
+## Current: CRC Reachability Bounds (Manuscript 47 / Supplement 35)
+
+- [Download the reproduction ZIP](publication-reproduction/reachability-r1/CRC_Reachability_Replication_R1.zip)
+- [Checksums and table-by-table instructions](publication-reproduction/reachability-r1/README.md)
+
+The current archive contains the code and recorded data for Table III and Tables S34–S35. Earlier archives and paper files are not bundled.
+
+<details>
+<summary>Historical Paired Deviations and Survivor-Prefix Reuse experiments</summary>
 
 Code, frozen inputs, and results for *CRC-Guided Deviations With Survivor-Prefix Reuse: A Four-State Study*. Start with the main archive and the checks below. The [public Release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/paired-deviations-replication) retains the validation bundles.
 
@@ -64,3 +74,5 @@ This supplement pins the pilot matrices and spatial factors for seed 27004. The 
 [Download the experiment archive](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/694496f16a460e4ad228829d3fe0e7015bb90e2f/Survivor_Prefix_Reuse.zip) (SHA-256 702663298bdc7f03b066eef27788180371c5bbb8a7a17124168b3ce5635ba364).
 
 The two exploratory cohorts use seeds 240200 and 240201. See the archive README for the paired three-deviation traversal and its indexed reference, direct reconstruction, and decoder timing. The linked inputs are distinct from the earlier 3,107-call cohort.
+
+</details>
