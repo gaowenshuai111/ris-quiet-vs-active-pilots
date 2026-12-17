@@ -1,78 +1,72 @@
-# Paired Deviations and CRC Reachability: replication materials
+# CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index
 
-## Current: CRC Reachability Bounds (Manuscript 47 / Supplement 35)
+**Current Submission Package: Manuscript Rev57 / Technical Supplement Rev45**
 
-- [Download the reproduction ZIP](publication-reproduction/reachability-r1/CRC_Reachability_Replication_R1.zip)
-- [Checksums and table-by-table instructions](publication-reproduction/reachability-r1/README.md)
+This repository contains the complete, self-contained C source, multi-process experimental scripts, raw measurement archives, and LaTeX manuscript files reproducing every table, figure, statistical test, and exactness audit in the paper.
 
-The current archive contains the code and recorded data for Table III and Tables S34–S35. Earlier archives and paper files are not bundled. Identical root-level copies of the historical tie, alignment, and survivor-prefix ZIPs have been removed from the working branch; the checksum-pinned downloads in the archived section remain available.
+> **Historical archives:** All earlier exploratory, fixed-depth RIS-link, and Rev25–Rev47 artifacts remain permanently preserved in this repository's Git tags and [GitHub Releases](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases) (e.g., `paired-deviations-replication`, `prefix-reuse-r25-replication`, `prefix-reuse-r32-replication`, and commit `f61d79b`). Obsolete working-tree copies have been removed from `main` to keep the submission tree clean and directly auditable.
 
-<details>
-<summary>Historical Paired Deviations and Survivor-Prefix Reuse experiments</summary>
+---
 
-Code, frozen inputs, and results for *CRC-Guided Deviations With Survivor-Prefix Reuse: A Four-State Study*. Start with the main archive and the checks below. The [public Release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/paired-deviations-replication) retains the validation bundles.
+## Repository Structure
 
-[Manuscript 33 / Supplement 21 reproduction map](publication-reproduction/rev32/README.md): current table numbers, checksums, and recount commands, including the S9 paired Gaussian audit. The [Revision 32 reproduction release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/prefix-reuse-r32-replication) contains the Windows timing and eight-state records and the S9 audit, not the paper files.
-
-[Historical table-by-table reproduction index](publication-reproduction/README.md): prior table numbers, archive checksums, calibration, and the complete recorded AWGN grid.
-
-[Historical Revision 25 survivor-prefix release](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/tag/prefix-reuse-r25-replication): the original exploratory Windows logs (Table III and S6), a separate frozen Linux follow-up (Table IV and S7) and the R3/R4 arithmetic audit (S8). The boundary examples show why agreement on the archived inputs is not a universal exact-arithmetic guarantee.
-
-## Main manuscript and technical supplement
-
-| Download | Contents |
+| Path | Description |
 | --- | --- |
-| [Same-candidate ordering check](matched-candidates/Paired_Deviations_Same_Candidates.zip) | Paired search and a lazy cost-ordered list with identical candidate membership, tie policy, CRC tags and outputs on 3,107 final retries. Includes the locked protocol, short exhaustive tests, per-packet records, raw timing sweeps and their descriptive quartiles. SHA-256: `ea232195f0d30ccb9748379020c7ad25c279f33a2d0e1ffb3ccc26addb413cf3` |
-| [Original complete replication ZIP](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Replication.zip) | Pinned main experiments and cutoff/near-tie checks. This archive is unchanged. |
-| [Same-radius and deadline checks](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/8e9f81ee8c70721a27102c38a270ec2e5c9a580c/radius-deadline/Paired_Deviations_Radius_and_Deadline_Validation.zip) | Matched $B_8$ ordered-search comparison: source, exhaustive oracle, per-packet paths and wall-clock sweeps; retrospective trajectory intervals on existing deadline traces. SHA-256: `15a48d4c545f33fdc4114772372362e5edabe5ffb0c00be2c3b0bbe22c6fbc62` |
-| [Fresh-seed fixed-work control](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Fresh_Seed_Budget.zip) | Locked new seeds, shared CRC-tagged trellis, event-capped P8/P16 and L16/L32, and independent timing. |
-| [Held-out policy validation](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Heldout_Policy_Validation.zip) | Pre-test locked policy, independent seeded link cohorts, joint C/W/E and timing tails, fixed-radius seed comparison, and verified geometry counts. SHA-256: `afe0203edee7b0df6b35d17bb9efdb567f4f11e9b2dfa0dd7b90ee96737bc40f` |
-| [Mechanism and tagged deadline validation](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Mechanism_and_Deadline_Validation.zip) | Exact CRC product-trellis reference, changed-prefix syndrome checks and repeated tagged-list wall-clock limits. |
-| [Comparative validation](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Comparative_Validation.zip) | Measured policy frontier and timing repeats, same-pool seed-order and true-path diagnostics, W/AR and direct-channel controls, same-input precision, and matched-correct-delivery integrity. Includes protocols, code, raw results and checks. SHA-256: `bde72748585ba29ecf0bacdc683ad64bc5d1478680995cc80edfdcbc256ce983` |
-| [Wrong-delivery cost and covered-rank audit](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/tree/c256598a08c28693701cb3f4f2b60b1f94033465/risk-tradeoff) | Exact choices as the assumed cost of wrong delivery changes; checks from already archived raw AWGN, held-out and geometry data. |
+| `bench_v57.c` | Standalone C implementation of all 25 exact `binary64` decoders (including Theorem 2 `Dual-QPT-16×2` with stride-2 odd-stage lookahead, zero-net-memory `E5M3` floor, 1021-byte postorder index, flagless $L \le 256$ block reordering, competitive $4L$ Tier-2 budgeting, and heap-free QPT-ordered root seeds) plus the zero-FP 7-bit-LLR `int16` L1D-resident decoder (`40.4 KiB` forward trellis). |
+| `run_v57_experiments.py` | Full 3-OS-process randomized timing harness (`L ∈ {122, 123, 126}` × ranks 16/32 + flagless `L=256` rank 32 + 7-bit-LLR `int16`), exact $2^{\pm 830} / 10^{\pm 250}$ homogeneity audit, $2^{-10}$ rounding audit, and 655,360-word SNR sweep with paired McNemar non-inferiority and Proposition 9 Supercode / 4-bit Quotient Bayes–Forney UER certificates. |
+| `gen_tables_and_figs_v57.py` | Rebuilds all main tables (Tables II–V), Supplement tables (Tables S2–S3), 4000-replicate simultaneous 95% Bonferroni CIs, paired McNemar non-inferiority statistics (Table S5), and Figs. 3–4 directly from `data/v57_*.npz`. |
+| `margin.ps1`, `forest.py` | Second-match margin audit (Table S4) and 10,000-forest flagless postorder structural verification (Supplement S.III). |
+| `data/` | Complete raw 3-process `.npz` archives (`v57_m{2,3,6}_r{16,32}_rep{1..3}.npz`, `v57_fxp_r{16,32}_rep{1..3}.npz`, `v57_L256_rep{1..3}.npz`, `v57_snr_sweep.npz`). |
+| `paper/` | Compiled PDFs (`Paired_Deviations_Manuscript_57.pdf`, `Paired_Deviations_Technical_Supplement_45.pdf`) and full LaTeX build sources (`main.tex`, `methods.tex`, `supp.tex`, `refs.tex`, generated `.tex` tables, and PDF figures). |
+| `SHA256SUMS.txt` | SHA-256 checksums for every file in the repository. |
 
-## Additional and historical checks
+---
 
-These bundles remain available for frozen inputs, secondary checks, and older comparisons. Section numbers in older packages may differ from the current manuscript.
+## Quick Verification (No Recompilation Required)
 
-| Download | Contents |
-| --- | --- |
-| [Decoder checks and frozen inputs](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Decoder_Checks.zip) | Same-candidate CRC ablation, cooperative deadlines, and cutoff audit. Includes the Rapid-C and Rapid-D Linux fixtures used by later tests. |
-| [Windows replication and frozen inputs](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Windows_Replication_Results.zip) | Native Rapid-D rerun, Windows/Linux fixed-input equivalence, and the regenerated Windows fixture used by later tests. |
-| [Timing and October LoRaIQ replay](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Followup_Experiments.zip) | Native Windows timing repeat and Windows/Linux replay records. The Windows replay matches the archive; timing is run-dependent. |
-| [AWGN risk and quantization](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Reliability_Quantization.zip) | Paired CRC wrong-accept counts and fixed-seed versus cutoff-expansion tests at 3, 4, 6 and 8 bits. |
-| [Eight-state encoder transfer](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Eight_State_Validation.zip) | Direct-AWGN results and independent references for the octal (13,15) convolutional encoder; not the eight-state predictor. |
-| [Stronger L32 baseline](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Stronger_List_Baseline.zip) | Changed-prefix reuse and CRC-tag controls; exact candidate-order comparison and matched decoder timing. |
-| [AR retry metric comparison](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_AR_Metric_Comparison.zip) | Matched W/AR search and decoder-only timings. |
-| [Delivery and deep-search diagnostics](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Delivery_and_Search_Diagnostics.zip) | All-arrival outcomes, matched six-arm timing and depth-limited attribution. |
-| [Interpretation audit and repeat sweeps](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Interpretation_Audit.zip) | Independent overlap counts, correct-delivery endpoints and raw repeat timings. |
-| [Stopping, work-cost, and sampling sensitivity](https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots/releases/download/paired-deviations-replication/Paired_Deviations_Sensitivity_Validation.zip) | Mailbox readiness versus strict finish, calibrated relative work, and finite-cohort probability-stratified CRC oracle. |
+Verify file integrity and regenerate all tables, Bonferroni CIs, McNemar non-inferiority tests, and figures directly from the archived `data/v57_*.npz` measurements:
 
-[Verification notes](VERIFICATION.md) index the same-radius replay, cutoff ties, paired wrong accepts, and timing provenance.
-
-## Pinned components and byte-exact reconstruction
-
-- [Pinned main experiments (S1)](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/cb0421c484f64e1d67b01dfc3b444f8626dda763/RIS_Pilot_Gao_Rev28_S1.zip): unchanged decoder, simulation and replay scripts, archived data, commands and timings. Start with `READ_ME_FIRST.txt`.
-- [Exact- and near-tie checks](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/ddd24820169dae53a0b8c0e0dc504cbf97f7ddf1/Paired_Deviations_Tie_Checks.zip): cutoff expansion, direct-CRC reference, per-radius counts, near ties and reconstruction script. The synthetic checks can run without S1.
-
-Use [SHA256.txt](SHA256.txt) to check these two pinned components. To rebuild the original complete ZIP, extract the tie-check archive and run `python build_full_bundle.py`, optionally supplying the local S1 archive. Expected SHA-256:
-
-```text
-db2c948a7803bf77052fadb3d82e351664a5b516fe9e56d14c4273d63e289fbb
+```bash
+sha256sum -c SHA256SUMS.txt
+python gen_tables_and_figs_v57.py
 ```
 
-The later checks are separate supplements and do not change that archive or its checksum. LoRaIQ is recorded waveform replay through a simulated RIS, not over-the-air RIS hardware validation. Historical commits and tags remain available.
+---
 
-## Rapid-D alignment
+## Full Build & End-to-End Rerun (GCC 16.2 + AVX2)
 
-[Download the numerical alignment audit](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/694496f16a460e4ad228829d3fe0e7015bb90e2f/Rapid_D_Alignment.zip). SHA-256 4f4022d6b51af22536ddf8309a911a93d22cb7c928fbd2e27b4a4a911438183f
+### 1. Compile all 8 standalone shared libraries (timed & `-DMEASURE` builds)
 
-This supplement pins the pilot matrices and spatial factors for seed 27004. The archived Linux record and native Windows run use different realizations. Aligning pilot eigenvector 4 and user-factor columns 7 and 11 reproduces all 6,912 archived Linux eligibility flags and tentative words on Windows. The procedure is retrospective. See the included README for verification.
+```bash
+for cfg in "2 122 0 2" "3 123 0 3" "6 126 0 6" "6 256 1 256"; do
+  set -- $cfg
+  gcc -O3 -mavx2 -ffp-contract=off -Wall -Wextra -DMEM=$1 -DT_STAGES=$2 -DFLAGLESS=$3 -shared bench_v57.c -o w57_$4.dll -lm
+  gcc -O3 -mavx2 -ffp-contract=off -Wall -Wextra -DMEM=$1 -DT_STAGES=$2 -DFLAGLESS=$3 -DMEASURE -shared bench_v57.c -o z57_$4.dll -lm
+done
+```
 
-## Survivor-prefix reuse
+*(On Linux, add `-fPIC '-D__declspec(x)='` and replace `QueryPerformanceCounter` with `clock_gettime(CLOCK_MONOTONIC)`.)*
 
-[Download the experiment archive](https://raw.githubusercontent.com/gaowenshuai111/ris-quiet-vs-active-pilots/694496f16a460e4ad228829d3fe0e7015bb90e2f/Survivor_Prefix_Reuse.zip) (SHA-256 702663298bdc7f03b066eef27788180371c5bbb8a7a17124168b3ce5635ba364).
+### 2. Run the full 3-process benchmark, exactness audits, and 655,360-word SNR sweep
 
-The two exploratory cohorts use seeds 240200 and 240201. See the archive README for the paired three-deviation traversal and its indexed reference, direct reconstruction, and decoder timing. The linked inputs are distinct from the earlier 3,107-call cohort.
+```bash
+python run_v57_experiments.py all
+python gen_tables_and_figs_v57.py
+```
 
-</details>
+### 3. Rebuild the manuscript and supplement PDFs
+
+```bash
+cd paper
+tectonic main.tex
+tectonic supp.tex
+```
+
+---
+
+## Headline Verified Results (Rev57)
+
+- **Best-first (`A*-FP-QPT`, Theorem 2):** Cuts 64-state rank-32 eager A* word-median p99 by **10.5×** (`417.1 → 39.7 µs`), max by **19.5×** (`1311.2 → 67.3 µs`), and edge tests by **87×** (`390,404 → 4,472`) in less peak memory (`203.0` vs. `249.8 KiB`).
+- **Heap-free 1-KiB postorder (`SB-Post-255-QPT`, 1021 B):** Achieves the lowest max edge count of any heap-free QPT decoder (`4,636` at `L=126`, `11,777` at flagless `L=256`—29% below `A*-FP-QPT`), reaches `98.4 µs` WM-p99 at flagless `L=256` (**9.4×** below A*), strictly beats `SB-Jump-QPT` at 4 states (`Bonf [1.3, 12.7] µs`), and beats every non-QPT control across all four codes with strictly positive simultaneous 95% Bonferroni CIs.
+- **Zero-FP 7-bit-LLR `int16` L1D-resident decoder (`FXP-SB-Post-QPT`, 40.4 KiB trellis):** Fastest WM-p99 of all heap-free 64-state decoders (`48.8 µs`, `150.7 KiB` peak, `2.8–3.2 µs` mean at $E_b/N_0 \ge 4.0\text{ dB}$), with paired McNemar non-inferiority verified across 655,360 words ($\Delta\mathrm{FER} = -6.71\times10^{-5}$, 95% CI $[-1.11\times10^{-4}, -2.34\times10^{-5}]$, one-sided 95% UB $-3.04\times10^{-5} < 0$).
+- **Exact Supercode & 4-bit Quotient Bayes–Forney UER certificates (Proposition 9):** Cuts low-SNR UER by **2.7×–5.8×** (`46 → 17 / 8` at 1.0 dB; `16 → 7 / 4` at 1.5 dB; `3 → 0` at 2.5 dB) with zero unproved uniform-syndrome assumptions; 4-bit quotient certification strictly improves the FER–UER Pareto frontier (112–149 fewer false erasures at matched/lower UER at 1.5 dB).

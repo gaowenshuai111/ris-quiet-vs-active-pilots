@@ -1,0 +1,146 @@
+\documentclass[journal,10pt]{IEEEtran}
+\usepackage[letterpaper,top=0.74in,bottom=0.76in,left=0.70in,right=0.70in,columnsep=.22in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,url,tikz,cite}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta}
+\setlength{\textfloatsep}{7pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\newcommand{\us}{\ensuremath{\mu\mathrm{s}}}
+\newcommand{\post}{\textsc{Post}}
+\newcommand{\reg}{\textsc{Regen}}
+\newcommand{\idx}{\textsc{Idx}}
+\newcommand{\jump}{\textsc{Jump}}
+\newcommand{\xor}{\mathbin{\oplus}}
+\newcommand{\head}[1]{\par\noindent\textit{#1.} }
+\input{font}\begin{document}
+\title{CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index}
+\author{W.~S.~Gao\thanks{W. S. Gao is with Zhengzhou University, Zhengzhou, China (e-mail: 18020038360@163.com).}}
+\maketitle
+\begin{abstract}
+CRC-constrained serial list Viterbi decoding requires tight all-state pruning and compact continuation reuse to control tail latency without dynamic heap allocation. We develop an exact closed-ball traceback framework unified around three mechanisms. First, we introduce a butterfly-coupled \emph{homomorphic product-of-quotients trellis bound} (\textsc{Dual-QPT-16$\times$2}, Theorem~2) projecting the intractable $S\cdot2^w$ product trellis onto two orthogonal 4-bit syndrome quotients updated branchlessly in one AVX2 register and compressed $2.5\times$ via prefix-skipped stride-2 lookahead. Second, pairing butterfly tag-half deduplication with an unconditionally admissible \texttt{E5M3} floor (exact $>7/8$ tightness on its normal range across 572 orders of magnitude) yields zero net forward-trellis overhead ($\Delta M_{\rm fwd}=0$~B), complemented by order-$k$ Bloom-gated bounds (Theorem~1). Third, decreasing child-stage postorder emission recovers exact ancestor paths in 1021~bytes ($\le1$~KiB, one-third of explicit-parent storage), with a flagless block-reordered extension for $L\le256$, integrated under a competitive-amortized $4L$ Tier-2 budget and heap-free QPT-ordered root seed dispatch. On 64-state rank-32 Gaussian decoding ($L=126$), \textsc{Dual-QPT} cuts eager A* word-median p99 $10.5\times$ (417.1 to 39.7~\us{}) and edge tests $87\times$ (390,404 to 4472), while heap-free 1021-byte \textsc{SB-Post-255-QPT} achieves 51.1~\us{} p99 (4636 edges, lowest among heap-free decoders) and 98.4~\us{} p99 at flagless $L=256$ ($9.4\times$ below A*). Bridging to hardware, a zero-floating-point 7-bit-LLR \texttt{int16} L1D-resident build (40.4~KiB trellis) reaches 48.8~\us{} p99 (2.8--3.2~\us{} at $E_b/N_0\ge4.0$~dB) with statistically confirmed paired non-inferiority across 655,360 words, while an exact supercode/quotient Bayes--Forney certificate cuts low-SNR undetected errors up to $5.8\times$.
+\end{abstract}
+\begin{IEEEkeywords}
+Branch and bound, convolutional codes, CRC, list Viterbi decoding, quotient trellis, traceback.
+\end{IEEEkeywords}
+\section{Introduction}
+\IEEEPARstart{W}{hen} an outer cyclic redundancy check (CRC) rejects the maximum-likelihood Viterbi path of a short convolutional code, serial list decoding searches alternatives in metric order \cite{list,yang,err}. Existing approaches cache visited detours \cite{cache}, maintain parallel lists \cite{parlvd}, exploit syndrome or constrained error patterns \cite{postdec,grand}, apply dual trellises \cite{highrate,duallist}, or leverage linearity for syndrome offsets, bounded-metric pruning, and sphere decoding \cite{sui,bounded,sphere}. While the forward Viterbi trellis is common to every trellis decoder, search-specific data structures---dynamic priority queues or explicit detour tables---grow unpredictably or strain tight on-chip scratchpads in heap-free modems.
+
+This paper asks two core questions: (i)~how tightly can we bound multi-deviation off-winner continuations without expanding the intractable $S\cdot2^w$ product trellis, and (ii)~how compactly can a heap-free decoder index reusable continuations while preserving an exact closed-ball guarantee? We make four contributions:
+\begin{enumerate}
+\item \emph{Homomorphic quotient trellis pruning (Theorem~2):} Projecting the CRC product trellis onto two orthogonal 4-bit syndrome quotients (\textsc{Dual-QPT-16$\times$2}) yields a branchless 5-instruction AVX2 bound compressed $2.5\times$ via prefix-skipped stride-2 lookahead with exact 1-step odd-stage lower bounds, accelerating both best-first (\textsc{A*-FP-QPT}) and heap-free decoders by an order of magnitude.
+\item \emph{Zero-net-memory all-state bounds (Theorem~1, Props.~5--6):} Butterfly difference-tag symmetry frees $SL$~bytes, exactly accommodating an unconditionally admissible anchored \texttt{E5M3} floor ($\Delta M_{\rm fwd}=0$~B) with exact degree-1 cost homogeneity and piecewise $>7/8$ tightness across 572 orders of magnitude.
+\item \emph{One-kibibyte parent-free postorder index (Props.~2--4, 7--8):} Emitting nodes in decreasing child-stage postorder recovers exact ancestry from stage numbers alone in 1021~bytes ($\le1$~KiB), with a flagless extension for $L\le256$, unified under a competitive $4L$ Tier-2 edge budget and heap-free QPT-ordered root seed dispatch.
+\item \emph{Hardware-ready engineering and rigorous statistics:} We benchmark 25 exact binary64 standalone-frame decoders across 4, 8, and 64 states ($L\le256$), alongside a zero-FP 7-bit-LLR \texttt{int16} L1D-resident build (40.4~KiB trellis) validated via paired McNemar non-inferiority over 655,360 words, an exact supercode/quotient Bayes--Forney UER certificate (Proposition~9), and zero-tail TBCC wrap pruning.
+\end{enumerate}
+Sections~II--III formulate the metric ball and return bounds; Sections~IV--V develop compact index and 1-KiB postorder recovery; Section~VI derives our zero-net-memory bounds, \textsc{Dual-QPT}, and engineering extensions; Section~VII reports experiments; and Section~VIII concludes.
+
+\section{Decoder Model and Metric Ball}
+\subsection{Codes, CRC syndrome, and reduced deviation costs}
+We consider binary rate-$1/2$ nonrecursive zero-terminated convolutional codes with $2^m$ states (Table~\ref{codes}). A zero-initialized shift register accepts $K_{\rm info}$ payload bits, $w=16$ CRC-16/CCITT-FALSE check bits (initial \texttt{FFFF}, polynomial \texttt{1021}, no reflection or final XOR), and $m$ zero tail bits. With affine offset $s(0)=10252$ and unit-vector columns $h_t=s(e_t)\xor s(0)$ (zero on tail stages), the syndrome is $s(x)=s(0)\xor\bigoplus_{t:x_t=1}h_t$; $s(x)=0$ certifies a CRC-valid codeword.
+
+\begin{table}[t]\centering\caption{Code parameters ($K_{\rm info}=104$ for $L\le126$; $K_{\rm info}=234$ for flagless $L=256$, CRC-16; octal generators).}\label{codes}
+\begin{tabular}{rrrr}\toprule States&Generators&Tails&Stages $L$\\\midrule
+4&$(7,5)$&2&122\\8&$(15,17)$&3&123\\64&$(133,171)$&6&126\\64&$(133,171)$&6&256 (flagless)\\\bottomrule\end{tabular}
+\end{table}
+
+Given real channel observations $y_{tj}$ and coded bits $c_{tj}(x)\in\{0,1\}$, we minimize
+\begin{equation}
+J(x)=-\sum_{t=0}^{L-1}\sum_{j=0}^{1}(-1)^{c_{tj}(x)}y_{tj},
+\end{equation}
+which ranks exact AWGN likelihoods ($p(y\mid x)\propto e^{-J(x)/\sigma^2}$) under unit BPSK and variance $\sigma^2$, and remains well-defined for arbitrary uncalibrated soft scores.
+
+Let $D_t(q)$ be the minimum path metric entering state $q$ after stage $t$, with winning predecessor $p_t(q)$ and losing predecessor $\bar p_t(q)$. The nonnegative losing gap is $g_t(q)=D_{t-1}(\bar p_t(q))+j_t(\bar p_t(q),q)-D_t(q)$ (ignoring infeasible edges at $t<m$, breaking ties toward the first predecessor), and $d_t(q)$ is the XOR of the two predecessor survivor tags entering $q$. For winning path $x_0$ (states $q_t^0$) and any terminated word $x$ whose reverse-time losing choices are $\mathcal D(x)$, telescoping survivor metrics and cancelling downstream suffixes yield
+\begin{align}
+J(x)-J(x_0)&=\sum_{(t,q)\in\mathcal D(x)}g_t(q),\label{cost}\\
+s(x)&=s(x_0)\xor\bigoplus_{(t,q)\in\mathcal D(x)}d_t(q).\label{tag}
+\end{align}
+
+\subsection{Closed metric ball and reliability}
+Let $a_t=g_t(q_t^0)$ and let $B_r$ be the $r$th smallest finite $a_t$ (including cutoff ties). The first losing choice in traceback order is a \emph{seed}. The decoder returns a minimum-cost CRC-valid codeword of excess $\le B_r$, or an erasure; whenever the closed ball contains a valid word, no cheaper valid word exists outside it. Unlike fixed-depth controls $R_h$ (whose pool size is bounded by $N_h\le1+\sum_{t\in I_r}\sum_{j=0}^{h-1}{t\choose j}$ for $I_r=\{t:a_t\le B_r\}$; historical RIS-link fixed-depth checks \cite{ris} are archived in Supplement~S.I), we enforce exact unrestricted-depth search over $B_r$. Because a fixed CRC need not satisfy uniform $2^{-16}$ rejection on structured errors \cite{lou}, Section~VI-E pairs exact ball search with a proved Bayes--Forney posterior UER certificate.
+
+\section{Return Bounds, Screening, and Best-First References}
+\subsection{Return-state reachability bound}
+Order eligible seed stages increasingly and index the first $K$ complete seed groups. Let $\mathcal E_K(t)$ contain all nonempty paths starting at those seeds at stages $\le t$ with excess $\le B_r$, and write $G$ and $\Delta$ for gap sum and tag XOR. At a winner return $(t,c,b)$ with $b\neq0$, define $F_K(t,b)=\min_{e\in\mathcal E_K(t),\,\Delta(e)=b}G(e)$ and $U_K(t)=\min_{i\le t,\,i\in I_r\text{ unindexed}}a_i$ (empty minimum $=+\infty$).
+
+\head{Proposition 1 (Return-State Reachability)}Every feasible completion from $(t,c,b)$ has total excess at least $c+\min\{F_K(t,b),U_K(t)\}$, which is nondecreasing in $K$. If $U_K(t)=+\infty$, feasibility is equivalent to $c+F_K(t,b)\le B_r$.
+
+\head{Proof}Partition completions by first deviation: indexed ones lie in $\mathcal E_K(t)$ by nonnegativity, while unindexed ones pay at least $U_K(t)$. Admitting a seed cannot decrease $U_K$ and can lower $F_K$ only via paths paying at least that seed's gap. \hfill$\square$
+
+\subsection{One-step screening, jump caching, and forced prefix}
+For each seed $j$ of gap $a_j$, we precompute: (i)~\emph{one-step screening}---the smallest subsequent losing gap $\lambda_j$ along its displaced walk (including earlier eligible seeds after return), keeping seed $j$ iff $M_{\rm eligible}\mathbin{\mathtt{AND}}(M_{\rm tag}\mathbin{\mathtt{OR}}M_{\rm extend})$ holds (where $M_{\rm tag}$ tests a 4-bit syndrome bucket and $M_{\rm extend}$ tests $c+a_j+\lambda_j\le B_r$); (ii)~\emph{jump caching}---the first displaced stage $\mathrm{at}_j$ where $a_j+g\le B_r$ (or the return stage), skipping unaffordable intermediate stages for any $c\ge0$; and (iii)~\emph{forced prefix}---transforming the first $w=16$ invertible CRC columns by $H_0^{-1}$ so that for $t<m+w$ and residual $b\neq0$ with highest bit $k$, all stages above $m+k$ are skipped and stage $m+k$ is forced directly.
+
+\subsection{Best-first references}
+Using unconstrained survivor cost to the origin as an admissible heuristic reduces the queue key to accumulated excess \eqref{cost} \cite{astar,epp}. \emph{Eager A*} pops the least key, tests its survivor completion, and pushes all affordable children along it. \emph{Lazy-SLVD} \cite{yang,err,cache,epp} avoids $O(L)$ pushes per pop by storing only the cheapest child per pending stage interval $[\mathrm{lo},\mathrm{hi}]$ and splitting intervals on pop ($\le3$ pushes/pop). Both rely on dynamic heaps; Section~VII also benchmarks symmetric best-first variants \textsc{A*-FP-$\mu^{(1)}$}, \textsc{A*-FP-$\mu^{(2)}$}, and \textsc{A*-FP-QPT}.
+\input{methods}
+
+\begin{table*}[t]\centering\caption{Core binary64 single-call latency (\us, 24,576 calls/cell, $L\in\{122,123,126\}$). All 25 decoders are tabulated in Supplement~S.IV.}\label{perf}
+\footnotesize\renewcommand{\arraystretch}{0.86}\setlength{\tabcolsep}{7.2pt}\input{med}
+\end{table*}
+
+\subsection{Homomorphic quotient pruning across codes and architectures}
+Table~\ref{perf} summarizes the 13 core exact binary64 decoders across 4, 8, and 64 states (all 25 arms appear in Supplement Tables~S2--S3). Three trends govern the design space.
+
+First, Theorem~2's \textsc{Dual-QPT-16$\times$2} delivers an order-of-magnitude tail collapse across every code and search strategy. At 64~states, $L=126$, rank~32 (Table~\ref{foot}, Fig.~\ref{fig:ccdf}), eager A* needs 417.1~\us{} word-median p99 (1311.2~\us{} max, 390,404 edges, 249.8~KiB). Order-1 \textsc{A*-FP-$\mu^{(1)}$} drops this to 160.8~\us{} (65,189 edges) and Theorem~1's \textsc{A*-FP-$\mu^{(2)}$} to 127.6~\us{} (37,606 edges), whereas Theorem~2's \textsc{A*-FP-QPT} collapses word-median p99 \textbf{10.5$\times$ to 39.7~\us{}} (max 67.3~\us{}, $19.5\times\downarrow$), cuts peak nodes $25\times$ to 252, and slashes edge tests \textbf{87$\times$ to 4472} in \emph{less} peak memory than eager A* (203.0 vs.\ 249.8~KiB). On 4 and 8~states (rank~32), \textsc{A*-FP-QPT} cuts eager A* word-median p99 by $18.5\times$ (700.6 to 37.8~\us{}) and $17.2\times$ (583.9 to 33.9~\us{}) while shrinking peak memory $7.8$--$13.5\times$ (to 42.8--47.8~KiB).
+
+Second, integrating \textsc{Dual-QPT} with our competitive $4L$ Tier-2 budget and heap-free QPT-ordered root seed dispatch eliminates the index-build tax on hard tail frames. At 64~states, $L=126$, rank~32, heap-free 1021-byte \textsc{SB-Post-255-QPT} holds median latency at 15.5~\us{} while cutting word-median p99 to \textbf{51.1~\us{}} and max edge tests to \textbf{4636} ($84\times$ below A*---strictly lowest among all heap-free methods, below \textsc{SB-Jump-QPT} at 4712 and \textsc{SB-Idx-50-QPT} at 4640). Simultaneous 95\% Bonferroni CIs (13~contrasts, comparator minus \textsc{SB-Post-255-QPT}, Supplement~S.IV) are strictly positive against every non-QPT baseline: A* ($[276.0,496.7]$), \textsc{A*-FP-$\mu^{(1)}$} ($[79.4,136.5]$), \textsc{A*-FP-$\mu^{(2)}$} ($[57.2,98.6]$), \textsc{Lazy-SLVD} ($[424.6,695.4]$), \textsc{Post-255} ($[42.4,84.0]$), \textsc{SB-Jump} ($[28.6,54.6]$), \textsc{SB-Idx-50} ($[24.0,50.6]$), 3062-B \textsc{SB-Idx-255} ($[19.3,42.6]$), and order-1 \textsc{SB-Post-255} ($[23.1,46.0]$)~\us. Equally important, against symmetric QPT controls at 64~states $L=126$, \textsc{SB-Post-255-QPT} is statistically indistinguishable from \textsc{SB-Jump-QPT} ($[-6.5,3.3]$~\us{}), equal-1-KiB \textsc{SB-Idx-50-QPT} ($[-4.2,4.7]$~\us{}, point difference $-0.02$~\us{}), and $3\times$-larger \textsc{SB-Idx-255-QPT} ($[-5.9,3.0]$~\us{}).
+
+Third, across smaller trellises (4 and 8~states, rank~32), where Tier-3 \textsc{Dual-QPT} stays inside 6.5--13.0~KiB L1 cache (21.0--33.0~KiB total, heap-free), 1021-byte \textsc{SB-Post-255-QPT} leads even among QPT controls: at 4~states it achieves \textbf{30.1~\us{} WM-p99} (3762 edges, $193\times\downarrow$ vs.\ A*) and strictly beats \textsc{SB-Jump-QPT} (Bonferroni CI $[1.3,12.7]$~\us{}, cutting max from 80.8 to 57.8~\us{}); at 8~states it achieves 30.7~\us{} WM-p99 and the lowest worst-case max (\textbf{50.0~\us{}}) of all 25 decoders while beating all non-QPT controls ($[40.8,70.0]$, $[21.2,43.7]$, $[11.1,23.2]$~\us{}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{latency_ccdf.pdf}
+\caption{Complementary CDF of per-word median latency (64~states, $L=126$, rank~32, 2048 words). Theorem~2 collapses the tail across best-first (\textsc{A*-FP-QPT}), heap-free 1-KiB postorder (\textsc{SB-Post-255-QPT}), and 7-bit-LLR \texttt{int16} (\textsc{FXP-SB-Post-QPT}).}
+\label{fig:ccdf}
+\end{figure}
+
+\subsection{Standalone memory, 7-bit \texttt{int16} L1D, ablation, and flagless $L=256$}
+\begin{table}[t]\centering\caption{64~states, $L=126$, rank~32: active index bytes (Idx), standalone peak KiB, word-median p99 and max (\us), and unified work counts.}\label{foot}
+\footnotesize\renewcommand{\arraystretch}{0.86}\setlength{\tabcolsep}{2.1pt}\input{capacity}
+\end{table}
+
+Table~\ref{foot} details standalone working memory and unified work counts at 64~states, $L=126$, rank~32. Because \texttt{DataZNM} and \texttt{DataBase} occupy identically 89,840~bytes ($\Delta M_{\rm fwd}=0$~B), standalone 1021-byte \textsc{SB-Post-255} uses 95.7~KiB ($+0.7$~KiB over baseline \textsc{Post-255}), and Tier-3 stride-2 \textsc{Dual-QPT} adds 104.0~KiB transiently (200.4~KiB peak---49.4~KiB below eager A*). Replacing floating-point metrics with our 7-bit-LLR \texttt{int16} build (\textsc{FXP-SB-Post-QPT}) shrinks the forward trellis $2.2\times$ to \textbf{40.4~KiB} (L1D-resident) and Tier-3 peak to \textbf{150.7~KiB} while achieving \textbf{48.8~\us{} WM-p99} and \textbf{70.8~\us{} max} (354~nodes, 4920~edges)---the fastest WM-p99 of \emph{all} heap-free decoders on 64~states (49.7/85.3~\us{} if on-the-fly \texttt{double}-to-\texttt{int8} quantization is charged inside the call).
+
+\begin{table*}[t]\centering\caption{Layer ablation at $L=126$ (top) and end-to-end flagless Corollary benchmark at $L=256$ (bottom), 64~states, rank~32 (times in \us).}\label{abl}
+\footnotesize\renewcommand{\arraystretch}{0.86}\setlength{\tabcolsep}{5.8pt}\input{ablation}\\[3pt]
+\setlength{\tabcolsep}{5.8pt}\input{l256}
+\end{table*}
+
+Table~\ref{abl} (top) isolates each algorithmic layer: baseline \textsc{Post-255} (107.1~\us{} WM-p99, 126,934 edges) drops $3.35\times$ in edges under Propositions~5--8 (\textsc{SB-Post-255}, 88.1~\us{}, 37,872 edges); Theorem~1 trims nodes to 1935; single-projection \textsc{QPT-16} (52~KiB transient) drops WM-p99 to 57.5~\us{} and edges to 8325; full \textsc{Dual-QPT-16$\times$2} (\textsc{SB-Post-255-QPT}) cuts WM-p99 to \textbf{51.1~\us{}} and edges another 44\% to \textbf{4636}; and 7-bit-LLR \texttt{int16} lowers peak memory to 150.7~KiB and WM-p99 to \textbf{48.8~\us{}}.
+
+Table~\ref{abl} (bottom) verifies the Section~V-B flagless Corollary across 16 exact binary64 arms at 64~states, $L=256$ ($K_{\rm info}=234$, CRC-16, rank~32; 100\% bit-exact). Theorem~2 collapses eager A* from 920.3~\us{} WM-p99 (2646.8~\us{} max, 816,153 edges) to 105.5~\us{} (\textsc{A*-FP-QPT}, 16,651 edges). Heap-free flagless 1021-byte \textsc{SB-Post-255-QPT} reaches \textbf{98.4~\us{} WM-p99} and \textbf{160.1~\us{} max} (422.1~KiB, 494~nodes, \textbf{11,777 edges}---$69\times$ below A*, 29\% fewer edges than \textsc{A*-FP-QPT}, and lowest among all heap-free QPT arms), beating every non-QPT control with strictly positive 12-contrast Bonferroni CIs (A* $[711.8,1062.5]$, \textsc{Post-255} $[59.0,146.3]$, \textsc{SB-Jump} $[72.1,149.1]$, \textsc{SB-Idx-50} $[34.8,104.0]$, \textsc{SB-Idx-255} $[17.4,80.1]$, \textsc{SB-Post-255} $[13.5,62.8]$~\us{}) while matching or edging out \textsc{A*-FP-QPT} (Bonferroni $[-2.5,18.4]$~\us{}, unadjusted 95\% $[0.1,14.4]$~\us{}) and all symmetric QPT controls without heap allocation.
+
+\subsection{Exactness, paired non-inferiority, and certified UER across $E_b/N_0$}
+\begin{table}[t]\centering\caption{Deliveries per 2048 words ($L\le126$). Changed counts compare $2^{-10}$-rounded vs.\ unrounded outputs.}\label{reliability}
+\footnotesize\renewcommand{\arraystretch}{0.86}\setlength{\tabcolsep}{3.2pt}\input{errors}
+\end{table}
+
+All 25 binary64 decoders agreed bit-for-bit on decoded words, acceptance, and excess across all analog inputs, agreed on optimal excess on all $2^{-10}$-rounded inputs, and passed our Proposition~6 homogeneity audit across exact powers of two $\alpha\in\{2^{-830},2^{830}\}$ (exact $0.0$ relative cost error, 100\% identical words across all 13 \texttt{E5M3}/\textsc{Dual-QPT} arms) and decimal $\alpha\in\{10^{-250},10^{250}\}$ ($<10^{-11}$ relative cost rounding). Table~\ref{reliability} shows matching delivery quality for 7-bit-LLR \texttt{int16} (1314 vs.\ 1311 correct words, identical 10 wrong deliveries).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fer_uer.pdf}
+\caption{64-state code ($L=126$, $R_{\rm eff}=104/252=0.4127$) across true information-bit $E_b/N_0$ (top axis: channel $E_s/N_0$; 16,384--131,072 words/point, 655,360 total): (a)~FER (binary64 vs.\ 7-bit-LLR \texttt{int16}) and UER (raw vs.\ Proposition~9 exact Supercode $\eta_{\rm conv}\le8.09$ and 4-bit Quotient $\eta_{\pi_1}\le5.32$ certificates); (b)~mean and p99 rank-32 single-call latency.}
+\label{fig:fer}
+\end{figure*}
+
+Figure~\ref{fig:fer} evaluates reliability and real-world latency across true information-bit $E_b/N_0\in[1.0,4.5]$~dB on 655,360 paired Gaussian words.
+\begin{itemize}\setlength{\itemsep}{1.5pt}
+\item \emph{Paired non-inferiority of 7-bit-LLR \texttt{int16}:} Across all 655,360 identical channel realizations, binary64 incurred 4045 frame failures versus 4001 for \texttt{int16}, with discordant counts $n_{01}=85$ (only \texttt{int16} failed) and $n_{10}=129$ (only binary64 failed): $\Delta\mathrm{FER}=-6.71\times10^{-5}$, two-sided 95\% paired CI $[-1.11\times10^{-4},-2.34\times10^{-5}]$, one-sided 95\% non-inferiority upper bound $-3.04\times10^{-5}<0$ (exact McNemar $p=0.0032$; per-SNR 95\% upper bounds $\le+3.44\times10^{-4}$ at 1.5~dB, $\le+6.15\times10^{-5}$ at 2.5~dB, $\le+4.92\times10^{-6}$ at 3.0~dB; zero errors in 131,072 words at $\ge3.5$~dB). The slight low-SNR FER improvement arises because integer gap ties at $B_{32}$ mildly widen the closed tie set, while pooled UER remains statistically indistinguishable ($u_{01}=12, u_{10}=7$, exact McNemar $p=0.359$).
+\item \emph{Exact Supercode and Quotient-16 Bayes--Forney UER certificates:} The deterministic inequality $\eta_{\pi_1}(x^*,y)\le\eta_{\rm conv}(x^*,y)$ of Proposition~9 held with zero violations on every fallback frame. Supercode certification ($\eta_{\rm conv}\le8.09/7.09$) cuts UER $2.7\times$--$5.8\times$ at 1.0~dB (46 to 17/8 wrong deliveries), $2.3\times$--$4.0\times$ at 1.5~dB (16 to 7/4), and eliminates all three undetected errors at 2.5~dB ($N=65{,}536$). Tighter 4-bit Quotient certification ($\eta_{\pi_1}\le5.32/4.32$) strictly improves the FER--UER Pareto frontier at matched UER---e.g., at 1.5~dB reaching $\mathrm{UER}=6$ with 1247 frame errors versus Supercode's $\mathrm{UER}=7$ with 1359 frame errors (112 fewer false erasures \emph{and} lower UER simultaneously), cutting false erasures by 149 frames at $\mathrm{UER}=4$ (1651 vs.\ 1800) and by 59\% at 3.5~dB (14 vs.\ 34).
+\item \emph{Latency across SNR:} In Fig.~\ref{fig:fer}(b), \textsc{SB-Post-255-QPT} cuts baseline \textsc{Post-255} p99 by $2.20\times$ at 1.0~dB (150.0 to 68.3~\us{}, $6.1\times$ below A* at 417.3~\us{}) and $1.80\times$ at 1.5~dB (96.6 to 53.7~\us{}), with negligible measured high-SNR overhead (6.4--7.1 vs.\ 6.8--7.0~\us{} mean at 4.0--4.5~dB). Moreover, 7-bit-LLR \textsc{FXP-SB-Post-QPT} outperforms binary64 across the entire SNR curve, reaching \textbf{65.7/51.3~\us{} p99} at 1.0--1.5~dB and \textbf{2.81--3.17~\us{} mean (3.8--4.3~\us{} p99)} at 4.0--4.5~dB ($2.4\times$ faster than binary64).
+\end{itemize}
+
+\section{Conclusion}
+We unified exact CRC-constrained trellis traceback around homomorphic quotient trellises, zero-net-memory all-state bounds, and parent-free postorder indexing. Theorem~2's branchless \textsc{Dual-QPT-16$\times$2} with stride-2 lookahead cuts 64-state eager A* word-median p99 by $10.5\times$ (417.1 to 39.7~\us{}) and edge tests by $87\times$ (390,404 to 4472). Paired with our zero-net-memory anchored \texttt{E5M3} floor ($\Delta M_{\rm fwd}=0$~B), 1021-byte postorder index (with flagless $L\le256$ extension), competitive $4L$ Tier-2 budgeting, and heap-free QPT-ordered root seed dispatch, \textsc{SB-Post-255-QPT} delivers the lowest edge counts among all heap-free QPT decoders (4636 at $L=126$, 11,777 at $L=256$---98.4~\us{} p99, $9.4\times$ below A*), strictly beats \textsc{SB-Jump-QPT} at 4~states, and matches all symmetric QPT controls at 64~states while beating every non-QPT baseline with strictly positive Bonferroni CIs. Finally, our zero-FP 7-bit-LLR \texttt{int16} L1D-resident build (40.4~KiB trellis) attains 48.8~\us{} p99 and 2.8--3.2~\us{} high-SNR latency with confirmed paired McNemar non-inferiority over 655,360 words, while Proposition~9's exact Bayes--Forney certificate cuts low-SNR UER up to $5.8\times$.
+
+\appendices
+\section{Arithmetic, Ties, and Reproducibility}
+Proofs assume exact real arithmetic; in binary64, positive increments at a cutoff can round away, so gaps are accumulated in traceback order and cutoff tie overflows fall back cleanly to direct search with identical Tier-3 \textsc{Dual-QPT} escalation. Rounding all binary64 inputs to $2^{-10}$ (integer numerators) changed output or acceptance in only 18 of 12,288 word--rank cases, with 100\% optimal-excess agreement across all 25 binary64 arms. All standalone C source (\texttt{bench\_v57.c}), multi-process timing, $L=256$ flagless, SNR/McNemar/Forney scripts, raw \texttt{.npz} archives, and build files are archived in \texttt{Paired\_Deviations\_57\_45\_Replication.zip} and published at:\\
+{\footnotesize\url{https://github.com/gaowenshuai111/ris-quiet-vs-active-pilots}}
+
+\section*{Acknowledgment}
+The author acknowledges the use of AI-based coding and writing assistants for software implementation, verification scripting, and manuscript editing. The author conceived the research, verified all mathematical proofs and experimental results, and takes full responsibility for the content of this paper.
+\IEEEtriggeratref{7}
+\input{refs}
+\end{document}

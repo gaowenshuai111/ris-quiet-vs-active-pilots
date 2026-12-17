@@ -1,0 +1,209 @@
+\section{Compact Index Representations}
+\subsection{Committing complete seed groups and rollback}
+An indexed path is also a prefix of longer deviation sequences. At each affordable losing edge we record its cumulative tag and continue recursively, even when that tag cancels the original syndrome, because a later query can request a different residual. The explicit-parent baseline, \idx, stores a 16-bit tag, stage, state, first seed, parent index, and bucket link (10~bytes/record with alignment) plus 256 two-byte bucket heads (512~bytes).
+
+Distinguish a target record count $D$ from usable capacity $C$. Before indexing a seed group, save the current record count and continue while the previous count is below $D$ and at least one seed remains for direct search. If writing a record would exceed $C$ (or an edge-construction budget $E_b$), roll back the partial group and stop.
+
+\head{Proposition 2 (Complete-Group Rollback)}Rollback preserves the largest attempted prefix of complete seed groups that fits within capacity $C$ (and budget $E_b$), maintaining an exact bound at least as tight as an empty index.
+
+\head{Proof}A group's insertions occupy a contiguous suffix of the record array, and each modified bucket forms a linked stack. Popping every head in that suffix restores all prior groups and links identically. No larger prefix fits without the failed group; Proposition~1 then applies. \hfill$\square$
+
+\subsection{Matching paths at first returns}
+A losing edge on the winner begins an \emph{excursion}, which terminates at its first return to the winner (possibly using further off-winner deviations along the way). Excursions are ordered by strictly decreasing departure stages and assigned to seed groups by departure stage rather than return stage. As illustrated in Fig.~\ref{fig:join}, a late excursion may cross the seed cut before remerging, so a fixed time cut alone cannot decide compatibility.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=.38cm,y=.48cm,>=Stealth,font=\footnotesize]
+\draw[->] (0,0)--(19,0) node[below left]{stage};
+\draw[gray,dashed] (9,-.55)--(9,2.35) node[above,black]{seed cut};
+\draw[very thick,->] (17,0)--(14,1.7)--(10,1.7)--(7,0);
+\draw[very thick,->] (5,0)--(3,.9)--(1,0);
+\draw[->] (7,-.25)--(5,-.25);
+\foreach \x/\l in {17/17,7/7,5/5,1/1}{\fill (\x,0) circle(1.5pt) node[below=3pt] {\l};}
+\node at (14,2.3){late chain};
+\node at (3,1.65){early};
+\end{tikzpicture}
+\caption{Traceback runs right to left. A late excursion crosses the seed cut and returns at stage~7, leaving the indexed departure at~5 accessible while ruling out one at~8.}
+\label{fig:join}
+\end{figure}
+
+\head{Proposition 3 (First-Return Join)}Suppose a late chain $R$ returns at stage $t$ and an early indexed chain $E$ has latest departure $i$. They combine into a feasible word inside $B_r$ if and only if
+\begin{equation}
+i\le t,\quad \Delta(E)\xor\Delta(R)=s(x_0),\quad G(R)+G(E)\le B_r.\label{eq:join}
+\end{equation}
+Single-side chains are checked separately.
+
+\head{Proof}Each excursion ends uniquely at its first return, and strictly decreasing departure stages allow at most one crossing from unindexed to indexed seeds. Survivor edges bridge $t$ to $i$ at zero excess iff $i\le t$; \eqref{cost}--\eqref{tag} and gap nonnegativity yield the remaining conditions. \hfill$\square$
+
+A regeneration control (\reg) packs each record into three bytes (high tag byte, first seed ordinal, bucket link; 255 terminates chains; $256+3(255)=1021$~bytes) and replays the matched seed's affordable tree on a tag hit, incurring $O(HA)$ local visits for $H$ probes of tree size $A$.
+
+\section{One-Kibibyte Postorder Ancestor Recovery}
+\subsection{Decreasing child-stage postorder}
+In \post, each seed group forms a tree whose nodes represent paths ending at deviation stage $i$, with children adding one earlier deviation along the survivor walk. Visit children in strictly decreasing stage order and emit each node after all its descendants so the committed group occupies a contiguous array interval. Each record stores only three bytes: the high syndrome byte, the stage byte (with its top bit marking the seed root for $L\le128$), and a one-byte bucket link (unrelated to ancestry). Together with 256 one-byte bucket heads, 255~records occupy exactly $256+3(255)=1021$~bytes ($\le1$~KiB)---one-third of explicit-parent \idx{} (3062~bytes).
+
+\head{Proposition 4 (Parent-Free Postorder Recovery)}Within any committed group, the parent of every nonroot node is the first subsequent record of strictly greater stage. Starting at a bucket match, the successive strict running maxima (masking the root flag) recover exactly its ancestor chain through the seed root.
+
+\head{Proof}Between any node and its parent in postorder lie only subtrees of later siblings. Because children are visited in strictly decreasing stage order, every later sibling and all of its descendants have stages strictly smaller than the node, whereas the parent's stage is strictly greater. Induction recovers the full chain to the root. \hfill$\square$
+
+Although next-greater-element queries have broad algorithmic foundations \cite{fischer}, emitting trellis decisions in decreasing child-stage postorder extracts exact ancestry directly from the stage field already required for replay (Fig.~\ref{fig:tree}).
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}[x=.48cm,y=.47cm,font=\footnotesize]
+\draw (3,2.9)--(1.5,1.55)--(.3,0) (1.5,1.55)--(2.7,0) (3,2.9)--(4.7,1.55);
+\foreach \x/\y/\v in {3/2.9/18,1.5/1.55/12,.3/0/7,2.7/0/3,4.7/1.55/9}
+\node[draw,circle,inner sep=1.7pt,fill=white] at (\x,\y){\v};
+\foreach \x/\v in {7/7,8.6/3,10.2/12,11.8/9,13.4/18}
+\node[draw,minimum width=.76cm,minimum height=.56cm] at (\x,1.6){\v};
+\foreach \x in {7,10.2,13.4}\draw[very thick,->] (\x,.25)--(\x,.95);
+\node at (10.2,2.85){postorder};
+\node at (10.2,-.25){retained maxima};
+\end{tikzpicture}
+\caption{A bucket hit at stage~7 scans right for strictly increasing stage maxima (7, 12, 18), stopping at the marked root~18; reverse replay recovers exact trellis predecessors without parent pointers.}
+\label{fig:tree}
+\end{figure}
+
+At a winner return $(t,c,b)$, probing checks bucket \texttt{slot[$b\mathbin{\&}255$]}, verifies the high tag byte, scans right retaining strictly increasing stages (rejecting immediately if any stage exceeds $t$ and stopping at the marked root), and replays the retained stages in reverse to sum exact gaps against $B_r$ and the incumbent $c_{\rm best}$. With $H$ hits over $C$ records, post-lookup work is bounded locally by $O(H(C+L))$.
+
+\subsection{Flagless extension for $L\le256$}
+Using the top stage bit as a root flag limits stage indices to $L\le128$. Reversing committed group order preserves the exact 1021-byte format across $L\le256$ without a flag bit:
+
+\head{Corollary (Flagless Postorder Forest)}Arrange committed groups in strictly decreasing root stage while preserving each group's internal postorder. Strict running maxima from any record through the end of the forest recover the exact same ancestor chain without root flags.
+
+\head{Proof}Proposition~4 holds through the node's own root; every subsequent group has a strictly smaller root and hence strictly smaller descendants, so no later entry creates a new maximum. \hfill$\square$
+
+In practice we build early groups in increasing seed order, reverse their block order once before search, and relink the 256-byte bucket heads. Section~VII-C benchmarks this complete flagless decoder end to end at $L=256$ stages.
+
+\section{Zero-Net-Memory Bounds and Homomorphic Quotient Trellises}
+The return-state bound in Section~III fires only upon remerging with the winner ($q=q_t^0$), whereas 64-state rank-32 excursions can remain off-winner for dozens of stages. Conversely, computing heavy auxiliary bounds on every frame penalizes high-SNR frames that pass CRC immediately. We resolve both challenges with a unified all-state bound hierarchy culminating in our \emph{homomorphic product-of-quotients trellis bound} (\textsc{Dual-QPT-16$\times$2}, Theorem~2), deployed on demand inside a heap-free 4-tier architecture (Algorithm~1).
+
+\subsection{Butterfly symmetry and order-$k$ survivor bounds}
+\head{Proposition 5 (Butterfly Difference Symmetry)}For any binary rate-$1/2$ radix-2 trellis encoder of memory $m\ge1$, complementary destination states $q$ and $q+2^{m-1}$ share identical difference tags:
+\begin{equation}
+d_t(q+2^{m-1})=d_t(q),\quad 0\le q<2^{m-1},\ 0\le t<L.
+\end{equation}
+\head{Proof}Both destination states share the same predecessor pair $(u,v)$, so the incoming bit cancels in the XOR of predecessor survivor tags; $d_t(q)$ depends only on $q\bmod 2^{m-1}$. \hfill$\square$
+
+Storing only $q<2^{m-1}$ halves the forward tag table from $2SL$ to $SL$~bytes (saving 8064~bytes at 64~states, $L=126$).
+
+Next, for any trellis node $(t,q)$ and integer $k\ge1$, define the \emph{order-$k$ survivor reachability bound} $\mu_t^{(k)}(q)$ by $\mu_{-1}^{(k)}(0)=+\infty$ and
+\begin{align}
+\mu_t^{(1)}(q)&=\min\bigl\{g_t(q),\,\mu_{t-1}^{(1)}(p_t(q))\bigr\},\label{eq:mu1}\\
+\mu_t^{(k)}(q)&=\min\bigl\{g_t(q)+\mu_{t-1}^{(k-1)}(\bar p_t(q)),\nonumber\\
+&\qquad\quad\,\mu_{t-1}^{(k)}(p_t(q))\bigr\}\quad(k\ge2),\label{eq:muk}
+\end{align}
+and define the $W$-bit ($W=16$) recursive survivor Bloom signature $B_{-1}(0)=0$,
+\begin{align}
+B_t(q)&=B_{t-1}(p_t(q))\nonumber\\
+&\quad\mathbin{\big|}\mathbf{1}[g_t(q)\le B_r]\cdot\bigl(1\ll(d_t(q)\bmod W)\bigr).\label{eq:bloom}
+\end{align}
+
+\head{Theorem 1 (Order-$k$ Reachability and Bloom Switching)}For every $(t,q)$ and $k\ge1$, $\mu_t^{(k)}(q)$ equals the exact minimum excess cost over all paths from $(t,q)$ to $(-1,0)$ taking at least $k$ losing edges, with $\mu_t^{(1)}(q)\le\mu_t^{(2)}(q)\le\cdots$. For any partial path at $(t,q)$ with excess $c\ge0$ and residual $b\neq0$: (1)~every feasible completion costs at least $c+\mu_t^{(1)}(q)$; (2)~if bit $(b\bmod W)$ of $B_t(q)$ is $0$, no single affordable losing edge along the survivor prefix matches $b$, so every completion inside $B_r$ costs at least $c+\mu_t^{(2)}(q)$.
+
+\head{Proof}Induction on $(k,t)$ partitions paths with $\ge k$ losing edges into those taking the losing edge at $(t,q)$ (paying $g_t(q)$ plus $\ge\mu_{t-1}^{(k-1)}(\bar p_t(q))$) and those following the zero-cost survivor to $(t-1,p_t(q))$ (paying $\ge\mu_{t-1}^{(k)}(p_t(q))$). If a 1-deviation completion inside $B_r$ existed via $(i,q_i)$ on the survivor prefix with $d_i(q_i)=b$, then $c\ge0$ implies $g_i(q_i)\le B_r$ (also in round-to-nearest IEEE-754 arithmetic), so \eqref{eq:bloom} sets bit $(b\bmod W)$ and OR-monotonicity preserves it in $B_t(q)$. The contrapositive yields claim~2. \hfill$\square$
+
+\subsection{Zero-net-memory \texttt{E5M3} floor and exact homogeneity}
+To store $\mu_t^{(1)}(q)$ in one byte per trellis node ($SL$~bytes, exactly cancelling Proposition~5's savings), let $M=\max_{0\le i<2L}|y_i|$ and define the power-of-two anchor $s=2^k$ with $s=1$ if $M\in[2^{-6},2^{10})$ (or $M=0$) and $k=\operatorname{clip}_{[-950,950]}(9-\lfloor\log_2 M\rfloor)$ otherwise. Writing $\operatorname{fl}_\downarrow(x)\triangleq\operatorname{fp32}(\max(\operatorname{bits}(\operatorname{fl}(x))-1,\,0))$ for the nonnegative binary32 1-ULP downward floor ($+0.0$ for zero), initialize $\hat\mu_{-1}^{(1)}(0)=\hat\mu_{-1}^{(2)}(0)=+\infty$ and propagate
+\begin{align}
+\hat g_t(q)&=\operatorname{fl}_\downarrow(s\,g_t(q)),\label{eq:gfloor}\\
+\hat\mu_t^{(1)}(q)&=\min\bigl\{\hat g_t(q),\,\hat\mu_{t-1}^{(1)}(p_t(q))\bigr\},\label{eq:murec1}\\
+\hat\mu_t^{(2)}(q)&=\min\bigl\{\operatorname{fl}_\downarrow\!\bigl(\hat g_t(q)+\hat\mu_{t-1}^{(1)}(\bar p_t(q))\bigr),\nonumber\\
+&\qquad\quad\,\hat\mu_{t-1}^{(2)}(p_t(q))\bigr\}.\label{eq:murec2}
+\end{align}
+With $u=\operatorname{bits}(\hat\mu_t^{(k)}(q))$ and $b_0=118\cdot2^{23}$, quantize into an 8-bit \texttt{E5M3} code via three branchless SIMD instructions,
+\begin{equation}
+q_t^{(k)}(q)=\operatorname{sat}_{[0,255]}\!\bigl(\lfloor\max(u-b_0,\,0)/2^{20}\rfloor\bigr),\label{eq:fp8}
+\end{equation}
+and unpack with $\operatorname{LUT}[0]=0$, $\operatorname{LUT}[b]=\operatorname{fp32}(b\cdot2^{20}+b_0)$ ($b\ge1$), setting $\underline{\mu}_t^{(k)}(q)=\operatorname{LUT}[q_t^{(k)}(q)]\cdot s^{-1}$. Notice $\operatorname{LUT}[1]=\frac{9}{8}\cdot2^{-9}$, $\operatorname{LUT}[2]=\frac{5}{4}\cdot2^{-9}$, and $\operatorname{LUT}[255]=\frac{15}{8}\cdot2^{22}=7.864\times10^6$.
+
+\head{Proposition 6 (Unconditional Admissibility, Exact Tightness Domain, Positive Homogeneity, and Zero Net Storage)}
+\begin{enumerate}
+\item \emph{Unconditional admissibility and scale-invariant output:} For every nonnegative binary64 input vector (including $+0.0$, subnormals, $+\infty$, and clamped $|k|=950$), $0\le\underline{\mu}_t^{(k)}(q)\le\mu_t^{(k)}(q)$ ($k\in\{1,2\}$) holds with zero false pruning. Under any positive input rescaling $y'=\alpha y$ ($\alpha>0$) avoiding binary64 overflow/underflow, all path metrics, excess costs, and radii scale with exact degree-1 positive homogeneity ($G'(P)=\alpha G(P)$, $B_r'=\alpha B_r$), while dimensionless pruning ratios, acceptance/erasure decisions, and the optimal decoded codeword $x^*$ remain strictly scale-invariant (up to tie breaking under non-dyadic $\alpha$).
+\item \emph{Exact piecewise tightness:} For $M\in[2^{-950},2^{950}]$ (572 decades) and $L\le512$, every finite gap obeys $s\,g_t(q)\le4L\,sM<2^{21}<\operatorname{LUT}[255]$. On the normal range $s\,\mu_t^{(k)}(q)\in[\frac{5}{4}\cdot2^{-9},2^{23})$ (i.e., $\mu_t^{(k)}(q)\ge\frac{5}{4}\cdot2^{-18}M$ when scaled and $\ge\frac{5}{4}\cdot2^{-9}$ when $s=1$),
+\begin{equation}
+\tfrac{7}{8}\mu_t^{(k)}(q)<\tfrac{8}{9}(1{-}2^{-22})\mu_t^{(k)}(q)\le\underline{\mu}_t^{(k)}(q)\le\mu_t^{(k)}(q).\label{eq:tight}
+\end{equation}
+Below threshold ($s\,\mu_t^{(k)}(q)<\frac{5}{4}\cdot2^{-9}$, e.g., $s=1,\mu=2^{-9}$ where $q=0$), $\underline{\mu}_t^{(k)}(q)\in[0,\mu_t^{(k)}(q)]$ remains unconditionally admissible with bounded additive slack $<\frac{5}{4}\cdot2^{-9}s^{-1}$.
+\item \emph{Zero net forward storage:} Storing $q_t^{(1)}$ ($SL$~bytes) alongside halved $d_t$ ($SL$~bytes) gives $\Delta M_{\rm fwd}=SL-SL=0$~bytes.
+\end{enumerate}
+
+\head{Proof}Because $s=2^k$ is exact and $g_t(q)\ge0$, $\operatorname{fl}(s\,g_t(q))$ exceeds $s\,g_t(q)$ by at most 1~binary32 ULP (or hits $+\infty$); decrementing the bit pattern by~1 ensures $0\le\hat g_t(q)\le s\,g_t(q)$. The same 1-ULP decrement in \eqref{eq:murec2} preserves $\hat\mu_t^{(2)}(q)\le s\,\mu_t^{(2)}(q)$ by induction. Monotonicity of nonnegative IEEE-754 bit patterns and downward truncation in \eqref{eq:fp8} yield $0\le\operatorname{LUT}[q_t^{(k)}(q)]\le\hat\mu_t^{(k)}(q)\le s\,\mu_t^{(k)}(q)$ unconditionally. Because $J(\alpha y,x)=\alpha J(y,x)$, exact admissibility implies $G'(P)=\alpha G(P)$, $B_r'=\alpha B_r$, and identical optimal feasible sets. For claim~2, any $\hat\mu\in[\operatorname{LUT}[b],\operatorname{LUT}[b+1])$ ($1\le b\le254$, mantissa $m\in\{0,\dots,7\}$) satisfies $\operatorname{LUT}[b]/\hat\mu>(8+m)/(9+m)\ge8/9$ (and $\operatorname{LUT}[255]/2^{23}=15/16>8/9$). For $s\mu\ge\frac{5}{4}\cdot2^{-9}$, at most two binary32 downward 1-ULP floors preserve $\hat\mu\ge(1-2^{-22})s\mu>\operatorname{LUT}[1]$, giving \eqref{eq:tight}; below $\frac{5}{4}\cdot2^{-9}$ the gap to zero is $<\frac{5}{4}\cdot2^{-9}s^{-1}$. Claim~3 follows from Proposition~5. \hfill$\square$
+
+Empirically $\underline{\mu}_t^{(1)}/\mu_t^{(1)}$ averages $95.6\%$. Because $p_t(q)\mathbin{\&}1$ drives a branchless AVX2 blend directly from cached $(g_t,p_t)$, we \emph{defer} building $q_t^{(1)}$ until CRC fails.
+
+\subsection{Homomorphic product-of-quotients trellis bounds (\textsc{Dual-QPT})}
+Theorem~1 tests single-edge syndrome hits via $B_t(q)$, but $\mu_t^{(2)}(q)$ remains blind to which multi-deviation syndrome coset a path enters, whereas the exact $S\cdot2^w$ product trellis ($4.2\times10^6$ states for $S=64,w=16$) is intractable. We bridge both extremes via \emph{homomorphic quotient trellises}.
+
+Fix a linear surjection $\pi:\mathbb F_2^w\to\mathbb F_2^r$ ($M=2^r$ cosets) and active radius $B_{\rm eff}\le B_r$. Using anchor $s=2^k$, set the dimensionless quantum $\Delta_s=B_{\rm eff}s/(254(1+\varepsilon))$ ($\varepsilon=10^{-11}$) and quantized gaps $\tilde g_t(q)=255$ if $g_t(q)>B_{\rm eff}$ else $\min(254,\lfloor s\,g_t(q)/\Delta_s\rfloor)$ (defaulting to $0$ on affordable edges if $B_{\rm eff}s=0$ or $\Delta_s^{-1}$ overflows). Initialize $\tilde\nu_{m-1}^+(q,\gamma)=255$, and for $t=m,\dots,L-1$ propagate the $M$-byte coset vector via saturating unsigned addition $\oplus_{\rm sat}$ (clamping at 255):
+\begin{align}
+\tilde\nu_t^+(q,\gamma)&=\min\Bigl\{\tilde\nu_{t-1}^+(p_t(q),\gamma),\nonumber\\
+&\quad\tilde g_t(q)\oplus_{\rm sat}\tilde\nu_{t-1}\bigl(\bar p_t(q),\,\gamma\xor\pi(d_t(q))\bigr)\Bigr\},\label{eq:qpt}
+\end{align}
+where $\tilde\nu_{t-1}(u,0)=0$ and $\tilde\nu_{t-1}(u,\gamma)=\tilde\nu_{t-1}^+(u,\gamma)$ for $\gamma\neq0$. Because zero termination forces $q<2^{L-1-t}$ for $t\ge L-m$, the tail cone updates only reachable states $q<2^{L-1-t}$.
+
+\head{Theorem 2 (Quotient Product-Trellis Admissibility and Butterfly Parallelism)}For every trellis node $(t,q)$, nonzero residual $b\neq0$, and linear surjection $\pi:\mathbb F_2^w\to\mathbb F_2^r$:
+\begin{enumerate}
+\item \emph{Unrestricted-depth admissibility:} Every nonempty path $P$ from $(t,q)$ to $(-1,0)$ with $\Delta(P)=b$ and $G(P)\le B_{\rm eff}$ satisfies $\tilde\nu_t^+(q,\pi(b))<255$ and $\tilde\nu_t^+(q,\pi(b))\cdot\Delta_{\rm lo}\le G(P)$ ($\Delta_{\rm lo}=B_{\rm eff}/(254(1+10^{-9}))$), unifying $r=0$ ($\mu_t^{(1)}$) and $r=w$ (exact product-trellis ML). In particular, $\tilde\nu_{L-1}^+(0,\pi(s(x_0)))=255$ certifies erasure in zero search nodes.
+\item \emph{Product-of-quotients maximization:} For $P$ orthogonal surjections $\pi_1,\dots,\pi_P$, $\max_{p\le P}\tilde\nu_t^{(p)+}(q,\pi_p(b))$ is strictly admissible.
+\item \emph{Branchless butterfly kernel:} By Proposition~5, complementary states $(q,q+2^{m-1})$ share the exact XOR permutation $\gamma\mapsto\gamma\xor\pi(d_t(q))$.
+\end{enumerate}
+
+\head{Proof}For any nonempty path $P=\{(t_j,q_j)\}_{j=1}^k$ with $G(P)\le B_{\rm eff}$, every edge has $g_{t_j}(q_j)\le B_{\rm eff}$ so $\tilde g_{t_j}(q_j)\le s\,g_{t_j}(q_j)/\Delta_s$. Subadditivity of floor gives $\sum_j\tilde g_{t_j}(q_j)\le\lfloor s\,G(P)/\Delta_s\rfloor\le254<255$, so $\oplus_{\rm sat}$ never clips a feasible path. Induction on $t$ yields $\tilde\nu_t^+(q,\pi(\Delta(P)))\le\sum_j\tilde g_{t_j}(q_j)$: clearing lane~0 of $\tilde\nu_{t-1}^+(\bar p_t(q),\cdot)$ produces $\tilde\nu_{t-1}(\bar p_t(q),\cdot)$ and ensures the losing branch takes $\ge1$ deviation even when $\gamma=0$. Multiplying by $\Delta_{\rm lo}\le\Delta_s/s$ proves claim~1; independent bounding proves claim~2; Proposition~5 proves claim~3. \hfill$\square$
+
+\head{Dual-QPT-16$\times$2, stride-2 lookahead, and exact odd-stage bounds}Packing two orthogonal 4-bit quotients $\pi_1(b)=b\mathbin{\&}15$ and $\pi_2(b)=(b\gg4)\mathbin{\&}15$ (8 syndrome bits) into one 256-bit AVX2 register (32~B/state, zero cross-lane permutes) executes \eqref{eq:qpt} branchlessly in five instructions per state (\texttt{VPAND}, \texttt{VPSHUFB}, \texttt{VPBROADCASTB}, \texttt{VPADDUSB}, \texttt{VPMINUB}), sharing the shuffle mask across $(q,q+2^{m-1})$. Because forced prefix resolves $t<m+16$ without branching, we propagate $t\in[m,m+15]$ in a 2-KiB rolling buffer and store \textsc{Dual-QPT} only at even offsets $t\ge m+16$, $(t-m-16)\equiv0\pmod2$ (plus root row $t=L-1$), cutting transient storage $2.5\times$ to 6.5, 13.0, 104.0, and 234.0~KiB at 4, 8, 64/$L{=}126$, and 64/$L{=}256$. At any odd stage $t>m+16$, a 1-step exact lookahead yields the admissible lower bound
+\begin{align}
+\mathrm{lb}_{\rm QPT}(t,q,b)&=\min\Bigl\{\mathrm{lb}_e(t{-}1,p_t(q),b),\nonumber\\
+&\qquad\quad\;g_t(q)+\mathrm{lb}_e(t{-}1,\bar p_t(q),b')\Bigr\}\label{eq:oddlb}
+\end{align}
+(where $b'=b\xor d_t(q)$ and $\mathrm{lb}_e(\cdot,0)=0$), tightening both best-first \textsc{A*-FP-QPT} priorities and heap-free root seed ordering below.
+
+\subsection{Direct-probe bypass, competitive Tier-2 budgeting, and heap-free QPT seed ordering}
+Once $K$ complete early seed groups are committed, define the \emph{index-excluded continuation floor} of an unindexed seed $j\ge K$ (with remerge stage $t_j$ and off-winner minimum gap $\lambda_j^{\rm off}$) as $\tilde\lambda_K(j)=\min\{\lambda_j^{\rm off},U_K(t_j)\}$ (with $U_K(-1)=+\infty$).
+
+\head{Proposition 7 (Direct-Probe Bypass)}At a winner return $(t,c,b)$ with $B_{\rm eff}=\min(B_r,c_{\rm best})$, if an unindexed seed $j\ge K$ has $b'=b\xor\delta_j\neq0$ and $c+a_j+\tilde\lambda_K(j)>B_{\rm eff}$, then no off-winner or unindexed continuation after $t_j$ can fit: if $t_j=-1$ the branch is pruned; otherwise every feasible completion through $j$ must match an indexed chain at $t_j$ with residual $b'$.
+
+\head{Proof}Any off-winner deviation pays $\ge c+a_j+\lambda_j^{\rm off}>B_{\rm eff}$, and any unindexed departure at or before $t_j$ pays $\ge c+a_j+U_K(t_j)>B_{\rm eff}$; thus the path must follow the displaced survivor to $t_j$ and join an indexed chain of syndrome $b'$. \hfill$\square$
+
+Checking the L1-resident bucket head \texttt{slot[$b'\mathbin{\&}255]\neq255$} triggers bypass with zero extra bytes, keeping the active index at 1021~bytes ($\le1$~KiB).
+
+\head{Proposition 8 (Edge-Budgeted Stratification)}Searching an inner ball $B_{r_0}\le B_r$ ($r_0<r$) without bounds or indexing up to $E_0$ edge tests certifies global optimality over $B_r$ if it finishes with a valid word $c^*\le B_{r_0}$; otherwise any valid candidate warm-starts $c_{\rm best}$.
+
+\head{Proof}Exhausting $B_{r_0}$ rules out cheaper words in $B_{r_0}$, and every path outside $B_{r_0}$ exceeds $B_{r_0}\ge c^*$. \hfill$\square$
+
+To prevent hard tail frames from spending excessive uncounted work constructing a full 255-record index before escalating to Tier~3, Algorithm~1 enforces a single competitive-amortized Tier-2 edge budget $E_2=4L$ (linear in Tier-3's $O(SL)$ setup cost), split as $E_b=2L$ for index construction (stopping cleanly via Proposition~2 rollback if reached) and $E_w=2L+\max(0,E_b^{\rm rem})$ for Tier-2 search so total Tier-2 work never exceeds $4L$ across all heap-free QPT comparators. When Tier~3 activates, we score each surviving unindexed root seed $j\ge K$ by $f_j=a_j+\mathrm{lb}_{\rm QPT}(\mathrm{at}_j,\mathrm{st}_j,s(x_0)\xor\delta_j)$ via \eqref{eq:oddlb}, sort the $\le r$ surviving seeds in a 512-byte stack array (zero heap), and traverse in ascending $f_j$, breaking as soon as $f_j\ge B_{\rm eff}$ to tighten the incumbent immediately.
+
+\begin{figure}[t]
+\hrule\vspace{2pt}
+\noindent\textbf{Algorithm 1}\enspace 4-Tier Adaptive \textsc{SB-Post-QPT} ($E_0=256$, $E_2=4L$)
+\vspace{1.5pt}\hrule\vspace{2.5pt}
+\footnotesize
+\begin{enumerate}\setlength{\itemsep}{1pt}\setlength{\leftmargin}{1.2em}
+\item \textbf{Tier~0 (Prop.~5):} Run forward pass producing $g_t,p_t,x_0,s(x_0)$, and halved $d_t$ ($q<2^{m-1}$). Return $x_0$ if $s(x_0)=0$.
+\item \textbf{Tier~1 (Prop.~8, $r>16$):} Search $B_8$ without bounds/index up to $E_0=256$ edges. Return if exhausted with valid word; else retain $c_{\rm best}$.
+\item \textbf{Tier~2 (Props.~2, 6--7):} Compute $s=2^k$, build deferred \texttt{E5M3} $q_t^{(1)}$ ($\Delta M_{\rm fwd}=0$~B), commit 1021-B postorder index ($D=C=255$, block-reordered if flagless) up to $E_b=2L$ edges, and search with bypass up to $E_w=2L+E_b^{\rm rem}$ edges.
+\item \textbf{Tier~3 (Thm.~2, if Tier~2 budget exhausted):} In an isolated \texttt{noinline} frame, build stride-2 \textsc{Dual-QPT-16$\times$2} for $B_{\rm eff}=\min(B_r,c_{\rm best})$; erase immediately if root coset $=255$, else probe index and search unindexed root seeds in ascending $f_j=a_j+\mathrm{lb}_{\rm QPT}$ order (zero heap).
+\item Return best valid word (or erasure); optionally certify fallback recoveries ($c^*>0$) via Proposition~9.
+\end{enumerate}
+\vspace{1.5pt}\hrule
+\end{figure}
+
+\subsection{Practical engineering: 7-bit LLR \texttt{int16} L1D, exact Bayes--Forney UER, and TBCC}
+Three engineering extensions connect our bounds directly to hardware modems and short-packet standards:
+
+\head{1) Zero-FP 7-bit LLR \texttt{int16} L1D-resident decoder (\textsc{FXP-SB-Post-QPT})}Quantizing channel inputs to 7-bit signed integers ($[-63,+63]$, 127 symmetric levels, stored in \texttt{int8\_t}) and propagating \texttt{int16\_t} path metrics (16-way AVX2 butterfly ACS with 32-stage renormalization) shrinks the 64-state $L=126$ forward trellis $2.2\times$ from 89.8 to \textbf{40.4~KiB} (41,384~B, compile-time verified to fit inside a 48-KiB L1D cache) and replaces both \texttt{E5M3} and $\Delta_s$ with exact power-of-two shifts ($g\gg s_q$), removing all floating-point hardware.
+
+\head{2) Exact supercode and quotient Bayes--Forney UER certificates}Widening $r$ lowers FER but raises low-SNR UER \cite{forney,err}. Let $\mathcal C_{\rm conv}$ denote the terminated convolutional supercode, $\mathcal C=\{x\in\mathcal C_{\rm conv}:s(x)=0\}$ the CRC subcode, and $\mathcal C_\pi=\{x\in\mathcal C_{\rm conv}:\pi(s(x))=0\}$ the quotient supercode for Theorem~2's linear surjection $\pi:\mathbb F_2^w\to\mathbb F_2^r$. On AWGN of variance $\sigma^2$, $p(y\mid x)=C(y)\exp(-J(x)/\sigma^2)>0$. Define the exact excess log-partition functions $\Lambda_{\rm conv}(y)=\log\sum_{x\in\mathcal C_{\rm conv}}e^{-(J(x)-J(x_0))/\sigma^2}$ ($O(LS)$ Jacobian Log-MAP) and $\Lambda_\pi(y)=\log\sum_{x\in\mathcal C_\pi}e^{-(J(x)-J(x_0))/\sigma^2}$ ($O(2^rLS)$ quotient Log-MAP), and the log-posterior deficits $\eta_{\rm conv}(x^*,y)=\Lambda_{\rm conv}(y)+c^*/\sigma^2$ and $\eta_\pi(x^*,y)=\Lambda_\pi(y)+c^*/\sigma^2$ for any fallback recovery $x^*\in\mathcal C$ ($c^*=J(x^*)-J(x_0)>0$).
+
+\head{Proposition 9 (Exact Supercode and Quotient Posterior Certificates)}Under uniform prior over $\mathcal C$ on AWGN of variance $\sigma^2$, every accepted fallback codeword $x^*\in\mathcal C$ satisfies the exact deterministic inequalities
+\begin{align}
+P(X\neq x^*\mid Y=y)&=1-P_{\mathcal C}(x^*\mid y)\nonumber\\
+&\le 1-e^{-\eta_\pi(x^*,y)}\le 1-e^{-\eta_{\rm conv}(x^*,y)}.\label{eq:forney}
+\end{align}
+\head{Proof}Because $\mathcal C\subseteq\mathcal C_\pi\subseteq\mathcal C_{\rm conv}$ and every term $e^{-(J(x)-J(x_0))/\sigma^2}$ is strictly positive, $Z_{\mathcal C}^{\rm ex}(y)\le Z_{\mathcal C_\pi}^{\rm ex}(y)\le Z_{\rm conv}^{\rm ex}(y)$. Dividing $e^{-c^*/\sigma^2}$ by each sum yields $P_{\mathcal C}(x^*\mid y)\ge e^{-\eta_\pi(x^*,y)}\ge e^{-\eta_{\rm conv}(x^*,y)}$, giving \eqref{eq:forney}. \hfill$\square$
+
+Proposition~9 requires \emph{no} uniform-syndrome approximation: thresholding $\eta_{\rm conv}\le\tau$ (or tighter $\eta_\pi\le\tau'$) is an exact Forney erasure test on a proved posterior lower bound, invoked strictly on fallback recoveries ($c^*>0$, zero cost on CRC passes or erasures). Choosing $\tau\approx w\ln2-\delta$ (or $\tau'\approx(w-r)\ln2-\delta$) simply calibrates the operating point for the $\approx2^{-(w-r)}$ coset thinning; using Theorem~2's 4-bit quotient $\pi_1(b)=b\mathbin{\&}15$ removes $15/16$ of invalid noise paths from the denominator and strictly tightens the FER--UER Pareto frontier.
+
+\head{3) Zero-tail TBCC wrap pruning \cite{wava,sui,bounded}}On 64-state rate-$1/2$ zero-tail TBCC ($L=120, K_{\rm info}=104$, CRC-16, eliminating 4.8\% tail-bit rate loss), 2-pass \texttt{int16} AVX2 WAVA \cite{wava} provides a 4.1--4.7~\us{} Tier-0 exit; on CRC failures, pruning starting states with $D_{L-1}^{(s)}(s)-J(x_0)>B_{\rm eff}$ eliminates $\approx73\%$ of wraps (leaving $\approx17/64$ wraps decoded sequentially in the single 1021-B postorder buffer).
+
+\section{Experimental Results}
+\subsection{Protocol, standalone memory, and unified work counters}
+We evaluate 2048 independent Gaussian words per code ($L\in\{122,123,126\}$, $\sigma\in\{0.85,1,1.15\}$, reused across ranks 16 and 32) plus 2048 words at flagless $L=256$ ($r=32$). All timed arms include forward pass, radius selection, search, and output write (initial CRC passes remain in the denominator), sharing identical AVX2 forward kernels per code across three OS processes (one warmup plus four randomized sweeps per process; 12 timings/word). Every decoder executes inside an isolated \texttt{noinline} stack frame sized strictly to its own arrays, and a separate measured build (\texttt{-DMEASURE}) counts unified hardware-independent \emph{Nodes} and \emph{Edges}. Main Tables~\ref{perf}--\ref{abl} present the 13 core binary64 decoders and 7-bit LLR \texttt{int16} fixed-point build; all 25 binary64 arms appear in Supplement~S.IV (Tables~S2--S3).

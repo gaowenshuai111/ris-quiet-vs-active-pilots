@@ -1,0 +1,396 @@
+import math
+import numpy as np
+from pathlib import Path
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+
+LABELS = [
+    'A*', 'A*-FP', r'A*-FP-$\mu^{(1)}$', r'A*-FP-$\mu^{(2)}$', 'A*-FP-QPT', 'Lazy-SLVD',
+    'Jump', 'Idx-50', 'Regen-50', 'Post-50',
+    'Idx-255', 'Regen-255', 'Post-255',
+    'SB-Jump', 'SB-Idx-50', 'SB-Idx-255', 'SB-Post-255', r'SB-Post-255-$\mu^{(2)}$',
+    'SB-Jump-QPT', 'SB-Idx-50-QPT', 'SB-Idx-255-QPT', 'SB-Post-255-QPT',
+    'Post+FP8', 'Post+FP8+BP', 'SB-Post-QPT16'
+]
+RAW_LABELS = [
+    'A*', 'A*-FP', 'A*-FP-mu1', 'A*-FP-mu2', 'A*-FP-QPT', 'Lazy-SLVD',
+    'Jump', 'Idx-50', 'Regen-50', 'Post-50',
+    'Idx-255', 'Regen-255', 'Post-255',
+    'SB-Jump', 'SB-Idx-50', 'SB-Idx-255', 'SB-Post-255', 'SB-Post-255-mu2',
+    'SB-Jump-QPT', 'SB-Idx-50-QPT', 'SB-Idx-255-QPT', 'SB-Post-255-QPT',
+    'Post+FP8', 'Post+FP8+BP', 'SB-Post-QPT16'
+]
+IDX_BYTES = [
+    '--', '--', '--', '--', '--', '--',
+    '--', 1012, 406, 406,
+    3062, 1021, 1021,
+    '--', 1012, 3062, 1021, 1021,
+    '--', 1012, 3062, 1021,
+    1021, 1021, 1021
+]
+
+# Streamlined 13-row primary main-paper comparison (all 25 methods remain in Supplement Tables S2-S3!)
+MAIN_ORDER = [0, 2, 3, 4, 5, 12, 13, 14, 16, 18, 19, 20, 21]
+
+def data_path(fn):
+    return fn if Path(fn).exists() else str(Path('data') / fn)
+
+D = {}
+for m in (2, 3, 6):
+    for r in (16, 32):
+        zs = [np.load(data_path(f'v57_m{m}_r{r}_rep{i}.npz')) for i in (1, 2, 3)]
+        a = zs[0]
+        t = np.stack([v['times'] for v in zs])  # (3, 4, 25, 2048)
+        n_m = t.shape[2]
+        wm = np.median(t.reshape(12, n_m, 2048), axis=0)
+        pooled = t.transpose(2, 0, 1, 3).reshape(n_m, -1)
+        g = (a['out'] == a['u']).all(1) & np.isfinite(a['cost'])
+        w = np.isfinite(a['cost']) & ~g
+        qdiff = ((a['out'] != a['qout']).any(1) | (np.isfinite(a['cost']) != np.isfinite(a['qcost']))).sum()
+        meas = a['meas']
+        stats = np.c_[
+            np.median(pooled, 1),               # 0: pooled median
+            np.percentile(pooled, 99, 1),       # 1: pooled p99
+            pooled.max(1),                      # 2: raw max
+            meas[:, :, 0].max(1) / 1024.0,      # 3: standalone peak KiB
+            meas[:, :, 1].max(1),               # 4: max unified nodes
+            meas[:, :, 2].max(1),               # 5: max unified edges
+            np.percentile(wm, 99, 1),           # 6: wm p99
+            wm.max(1),                          # 7: wm max
+            np.mean(pooled, 1),                 # 8: pooled mean
+        ]
+        D[(m, r)] = dict(g=int(g.sum()), w=int(w.sum()), qdiff=int(qdiff), stats=stats, wm=wm, meas=meas)
+
+FXP = {}
+for r in (16, 32):
+    fs = [np.load(data_path(f'v57_fxp_r{r}_rep{i}.npz')) for i in (1, 2, 3)]
+    ft = np.stack([v['times'] for v in fs])
+    fwm = np.median(ft.reshape(12, 2, 2048), axis=0)
+    fp = ft.transpose(2, 0, 1, 3).reshape(2, -1)
+    fm = fs[0]['meas']
+    fa = fs[0]
+    fg = (fa['out'] == fa['u']).all(1) & np.isfinite(fa['cost'])
+    fw = np.isfinite(fa['cost']) & ~fg
+    FXP[r] = dict(wm=fwm, pooled=fp, meas=fm, g=int(fg.sum()), w=int(fw.sum()))
+
+def tab(file, cols, header, rows):
+    Path(file + '.tex').write_text(
+        '\\begin{tabular}{' + cols + '}\\toprule\n'
+        + header + r'\\\midrule' + '\n'
+        + '\n'.join(' & '.join(map(str, row)) + r'\\' for row in rows)
+        + '\n\\bottomrule\\end{tabular}\n'
+    )
+
+def fmt_lbl(i):
+    lbl = LABELS[i]
+    if RAW_LABELS[i] in ('A*-FP-QPT', 'SB-Post-255-QPT'):
+        return r'\textbf{' + lbl + '}'
+    return lbl
+
+# Table II: med.tex (13 core methods x 2 ranks = 26 crisp rows!)
+med_rows = []
+for r in (16, 32):
+    for i in MAIN_ORDER:
+        vals = [f'{v:.1f}' for m in (2, 3, 6) for v in D[(m, r)]['stats'][i, :2]]
+        med_rows.append([fmt_lbl(i), r] + vals)
+tab('med', 'llrrrrrr',
+    r'Method & $r$ & \multicolumn{2}{c}{4 states} & \multicolumn{2}{c}{8 states} & \multicolumn{2}{c}{64 states}\\ & & Med. & p99 & Med. & p99 & Med. & p99',
+    med_rows)
+
+# Table III: capacity.tex (64 states, L=126, rank 32 + 7-bit LLR int16 FXP row!)
+s64_32 = D[(6, 32)]['stats']
+cap_rows = []
+for i in MAIN_ORDER:
+    cap_rows.append([
+        fmt_lbl(i), IDX_BYTES[i],
+        f'{s64_32[i, 3]:.1f}', f'{s64_32[i, 6]:.1f}', f'{s64_32[i, 7]:.1f}',
+        f'{int(s64_32[i, 4]):,}', f'{int(s64_32[i, 5]):,}'
+    ])
+fm32 = FXP[32]
+cap_rows.append([
+    r'\textbf{FXP-SB-Post-QPT} (\texttt{i16})', '1021',
+    f'{fm32["meas"][0,:,0].max()/1024.0:.1f}',
+    f'{np.percentile(fm32["wm"][0], 99):.1f}',
+    f'{fm32["wm"][0].max():.1f}',
+    f'{int(fm32["meas"][0,:,1].max()):,}',
+    f'{int(fm32["meas"][0,:,2].max()):,}',
+])
+tab('capacity', 'lrrrrrr',
+    r'Method & Idx & KiB & WM-p99 & Max & Nodes & Edges',
+    cap_rows)
+
+# Table IV top: ablation.tex (streamlined 8-row progression!)
+abl_items = [
+    (12, r'Post-255 (baseline, $D{=}50$, 1021~B)'),
+    (22, r'\quad + Props.\ 5--6 (ZNM-FP8 $\underline{\mu}^{(1)}$, $D{=}255$)'),
+    (23, r'\quad + Prop.\ 7 (Direct-probe bypass)'),
+    (16, r'\quad + Prop.\ 8 (Edge-capped $B_8$, SB-Post-255)'),
+    (17, r'\quad + Thm.\ 1 (Tier-3 $\underline{\mu}^{(1,2)}$, SB-Post-255-$\mu^{(2)}$)'),
+    (24, r'\quad + Thm.\ 2a (Tier-3 Single-QPT-16, $E_2{=}4L$)'),
+    (21, r'\textbf{\quad + Thm.\ 2b (Tier-3 Dual-QPT-16$\times$2, SB-Post-255-QPT)}'),
+]
+abl_rows = []
+for idx, desc in abl_items:
+    st = s64_32[idx]
+    abl_rows.append([
+        desc,
+        f'{st[0]:.1f}', f'{st[1]:.1f}', f'{st[6]:.1f}', f'{st[7]:.1f}',
+        f'{st[3]:.1f}', f'{int(st[4]):,}', f'{int(st[5]):,}'
+    ])
+abl_rows.append([
+    r'\textbf{FXP-SB-Post-QPT} (7-bit LLR \texttt{int16}, 40.4~KiB fwd)',
+    f'{np.median(fm32["pooled"][0]):.1f}',
+    f'{np.percentile(fm32["pooled"][0], 99):.1f}',
+    f'{np.percentile(fm32["wm"][0], 99):.1f}',
+    f'{fm32["wm"][0].max():.1f}',
+    f'{fm32["meas"][0,:,0].max()/1024.0:.1f}',
+    f'{int(fm32["meas"][0,:,1].max()):,}',
+    f'{int(fm32["meas"][0,:,2].max()):,}',
+])
+tab('ablation', 'lrrrrrrr',
+    r'Configuration (64 states, $L{=}126$, $r{=}32$) & Med. & p99 & WM-p99 & Max & KiB & Nodes & Edges',
+    abl_rows)
+
+# Table IV bottom: L=256 Flagless end-to-end (clean 10-row comparison!)
+z256 = [np.load(data_path(f'v57_L256_rep{i}.npz')) for i in (1, 2, 3)]
+t256 = np.stack([v['times'] for v in z256])
+m256 = z256[0]['meas']
+sub_methods = [int(x) for x in z256[0]['methods']]
+wm256 = np.median(t256.reshape(12, len(sub_methods), 2048), axis=0)
+p256 = t256.transpose(2, 0, 1, 3).reshape(len(sub_methods), -1)
+SHOW_256 = [0, 3, 4, 12, 13, 14, 16, 18, 19, 20, 21]
+pos256 = {mj: k for k, mj in enumerate(sub_methods)}
+l256_rows = []
+for mj in SHOW_256:
+    k = pos256[mj]
+    lbl = fmt_lbl(mj)
+    if mj in (12, 16, 21):
+        lbl = lbl + ' (flagless)'
+    l256_rows.append([
+        lbl,
+        f'{np.median(p256[k]):.1f}',
+        f'{np.percentile(p256[k], 99):.1f}',
+        f'{np.percentile(wm256[k], 99):.1f}',
+        f'{wm256[k].max():.1f}',
+        f'{m256[k, :, 0].max()/1024.0:.1f}',
+        f'{int(m256[k, :, 1].max()):,}',
+        f'{int(m256[k, :, 2].max()):,}',
+    ])
+tab('l256', 'lrrrrrrr',
+    r'Method (64 states, $L{=}256$, $r{=}32$) & Med. & p99 & WM-p99 & Max & KiB & Nodes & Edges',
+    l256_rows)
+
+# Table V: errors.tex
+err_rows = []
+for m in (2, 3, 6):
+    for r in (16, 32):
+        dd = D[(m, r)]
+        err_rows.append([1 << m, r, dd['g'], dd['w'], 2048 - dd['g'] - dd['w'], dd['qdiff']])
+err_rows.append(['64 (i16)', 32, FXP[32]['g'], FXP[32]['w'], 2048 - FXP[32]['g'] - FXP[32]['w'], '--'])
+tab('errors', 'lrrrrr', 'States & $r$ & Correct & Wrong & Erasure & Changed', err_rows)
+
+# Supplement Tables S2, S3: ALL 25 methods
+for r in (16, 32):
+    s64 = D[(6, r)]['stats']
+    rows = []
+    for i in range(len(LABELS)):
+        rows.append(
+            [LABELS[i]]
+            + [f'{v:.1f}' for m in (2, 3, 6) for v in (D[(m, r)]['stats'][i, 7], D[(m, r)]['stats'][i, 3])]
+            + [f'{int(s64[i, 4]):,}', f'{int(s64[i, 5]):,}']
+        )
+    tab('detail' + str(r), 'lrrrrrrrr',
+        r'Method & \multicolumn{2}{c}{4 states} & \multicolumn{2}{c}{8 states} & \multicolumn{2}{c}{64 states} & \multicolumn{2}{c}{64-st.\ work}\\ & WM-Max & KiB & WM-Max & KiB & WM-Max & KiB & Nodes & Edges',
+        rows)
+
+# Detailed statistical diagnostics & Simultaneous 95% Bonferroni CIs
+rng = np.random.default_rng(507011)
+idx_boot = rng.integers(0, 2048, size=(4000, 2048))
+
+print('=== 64-state L=126 rank-32 FULL SUMMARY ===')
+for i in range(len(LABELS)):
+    st = s64_32[i]
+    print(f'  {RAW_LABELS[i]:16s}: med={st[0]:5.1f} p99={st[1]:5.1f} wm_p99={st[6]:6.2f} wm_max={st[7]:6.1f} KiB={st[3]:5.1f} Nodes={int(st[4]):6d} Edges={int(st[5]):7d}')
+print(f'  {"FXP-SB-Post(i8)":16s}: med={np.median(fm32["pooled"][0]):5.1f} p99={np.percentile(fm32["pooled"][0],99):5.1f} wm_p99={np.percentile(fm32["wm"][0],99):6.2f} wm_max={fm32["wm"][0].max():6.1f} KiB={fm32["meas"][0,:,0].max()/1024:5.1f} Nodes={int(fm32["meas"][0,:,1].max()):6d} Edges={int(fm32["meas"][0,:,2].max()):7d}')
+print(f'  {"FXP-SB-Post(f64)":16s}: med={np.median(fm32["pooled"][1]):5.1f} p99={np.percentile(fm32["pooled"][1],99):5.1f} wm_p99={np.percentile(fm32["wm"][1],99):6.2f} wm_max={fm32["wm"][1].max():6.1f} KiB={fm32["meas"][1,:,0].max()/1024:5.1f} Nodes={int(fm32["meas"][1,:,1].max()):6d} Edges={int(fm32["meas"][1,:,2].max()):7d}')
+print(f'  FXP r=32 deliveries: Correct={FXP[32]["g"]} Wrong={FXP[32]["w"]} Erasure={2048-FXP[32]["g"]-FXP[32]["w"]}')
+
+wm64 = D[(6, 32)]['wm']
+p99_ref = np.percentile(wm64[21][idx_boot], 99, axis=1)
+comps = [(0,'A*'), (2,'A*-FP-mu1'), (3,'A*-FP-mu2'), (4,'A*-FP-QPT'), (5,'Lazy-SLVD'),
+         (12,'Post-255'), (13,'SB-Jump'), (14,'SB-Idx-50'), (15,'SB-Idx-255'), (16,'SB-Post-255'),
+         (18,'SB-Jump-QPT'), (19,'SB-Idx-50-QPT'), (20,'SB-Idx-255-QPT')]
+alpha = 0.025 / len(comps)
+print(f'\n=== 64-state L=126 r=32: Simultaneous 95% Bonferroni CI ({len(comps)} contrasts, cmp - SB-Post-255-QPT) ===')
+for ci, cname in comps:
+    diff = np.percentile(wm64[ci][idx_boot], 99, axis=1) - p99_ref
+    lo, hi = np.quantile(diff, [alpha, 1.0 - alpha])
+    lo95, hi95 = np.quantile(diff, [0.025, 0.975])
+    print(f'  {cname:14s}: Bonf=[{lo:6.1f}, {hi:6.1f}]  unadj95=[{lo95:6.1f}, {hi95:6.1f}]  pt={s64_32[ci,6]-s64_32[21,6]:6.2f}')
+
+# Also FXP-SB-Post-QPT vs SB-Jump-QPT & SB-Idx-50-QPT (unadjusted 95% CI)
+p99_fxp = np.percentile(fm32['wm'][0][idx_boot], 99, axis=1)
+for ci, cname in [(18,'SB-Jump-QPT'), (19,'SB-Idx-50-QPT'), (21,'SB-Post-255-QPT')]:
+    diff = np.percentile(wm64[ci][idx_boot], 99, axis=1) - p99_fxp
+    lo95, hi95 = np.quantile(diff, [0.025, 0.975])
+    print(f'  {cname:14s} - FXP-SB-Post-QPT: unadj95=[{lo95:6.1f}, {hi95:6.1f}] pt={s64_32[ci,6]-np.percentile(fm32["wm"][0],99):6.2f}')
+
+for m in (2, 3):
+    wmm = D[(m, 32)]['wm']
+    stm = D[(m, 32)]['stats']
+    p99_r = np.percentile(wmm[21][idx_boot], 99, axis=1)
+    print(f'\n=== {1<<m}-state r=32 summary & CIs vs SB-Post-255-QPT ===')
+    for ci in (0, 2, 3, 4, 12, 13, 14, 15, 16, 18, 19, 20, 21):
+        print(f'  {RAW_LABELS[ci]:16s}: med={stm[ci,0]:5.1f} p99={stm[ci,1]:5.1f} wm_p99={stm[ci,6]:5.1f} wm_max={stm[ci,7]:6.1f} KiB={stm[ci,3]:5.1f} Nodes={int(stm[ci,4]):5d} Edges={int(stm[ci,5]):6d}')
+    c_sm = [(13,'SB-Jump'), (14,'SB-Idx-50'), (15,'SB-Idx-255'), (18,'SB-Jump-QPT'), (19,'SB-Idx-50-QPT'), (20,'SB-Idx-255-QPT')]
+    for ci, cname in c_sm:
+        diff = np.percentile(wmm[ci][idx_boot], 99, axis=1) - p99_r
+        lo, hi = np.quantile(diff, [0.025/len(c_sm), 1.0 - 0.025/len(c_sm)])
+        print(f'  Bonf6 CI ({cname:14s} - SB-Post-255-QPT): [{lo:6.1f}, {hi:6.1f}] us')
+
+print('\n=== L=256 Flagless (64 states, r=32) SUMMARY ===')
+for k, mj in enumerate(sub_methods):
+    print(f'  {RAW_LABELS[mj]:16s}: med={np.median(p256[k]):5.1f} p99={np.percentile(p256[k],99):5.1f} wm_p99={np.percentile(wm256[k],99):6.1f} wm_max={wm256[k].max():6.1f} KiB={m256[k,:,0].max()/1024:5.1f} Nodes={int(m256[k,:,1].max()):6d} Edges={int(m256[k,:,2].max()):7d}')
+
+p99_r256 = np.percentile(wm256[pos256[21]][idx_boot], 99, axis=1)
+c256 = [(0,'A*'), (2,'A*-FP-mu1'), (3,'A*-FP-mu2'), (4,'A*-FP-QPT'), (12,'Post-255'),
+        (13,'SB-Jump'), (14,'SB-Idx-50'), (15,'SB-Idx-255'), (16,'SB-Post-255'),
+        (18,'SB-Jump-QPT'), (19,'SB-Idx-50-QPT'), (20,'SB-Idx-255-QPT')]
+alpha256 = 0.025 / len(c256)
+print(f'  L=256 95% Bonferroni CIs ({len(c256)} contrasts, cmp - SB-Post-255-QPT):')
+for mj, nm in c256:
+    diff = np.percentile(wm256[pos256[mj]][idx_boot], 99, axis=1) - p99_r256
+    lo, hi = np.quantile(diff, [alpha256, 1.0 - alpha256])
+    lo95, hi95 = np.quantile(diff, [0.025, 0.975])
+    print(f'    {nm:14s}: Bonf=[{lo:6.1f}, {hi:6.1f}]  unadj95=[{lo95:6.1f}, {hi95:6.1f}]')
+
+# Exact McNemar & Newcombe paired non-inferiority on 655,360-word SNR sweep
+def mcnemar_p(n01, n10):
+    m = int(n01 + n10)
+    if m == 0: return 1.0
+    k = int(min(n01, n10))
+    return min(1.0, 2.0 * sum(math.comb(m, i) for i in range(k + 1)) * (0.5 ** m))
+
+snr = np.load(data_path('v57_snr_sweep.npz'))
+ebn0 = snr['ebn0_db']
+R_eff = float(snr['R_eff'])
+fc = snr['fer_counts']
+mcn = snr['paired_mcnemar']
+lat_mean = snr['lat_mean']
+lat_p99  = snr['lat_p99']
+
+print('\n=== SNR SWEEP + PAIRED MCNEMAR NON-INFERIORITY (655,360 words) ===')
+totN = tot_n01 = tot_n10 = tot_u01 = tot_u10 = 0
+for k, db in enumerate(ebn0):
+    nw = int(fc[k, 0, 0])
+    n01, n10, u01, u10 = [int(x) for x in mcn[k]]
+    dfer = (n01 - n10) / nw
+    se = math.sqrt(max(n01 + n10 - (n01 - n10)**2 / nw, 1.0)) / nw
+    ub95 = dfer + 1.644854 * se
+    totN += nw; tot_n01 += n01; tot_n10 += n10; tot_u01 += u01; tot_u10 += u10
+    print(f'  {db:3.1f}dB (N={nw:6d}): FER f64={fc[k,3,1]/nw:.3e}({fc[k,3,1]:4d}) i16={fc[k,4,1]/nw:.3e}({fc[k,4,1]:4d}) McN({n01},{n10},p={mcnemar_p(n01,n10):.3f},UB95={ub95:+.2e}) | '
+          f'UER f64={fc[k,3,2]:2d} i16={fc[k,4,2]:2d} SC1={fc[k,5,2]:2d}(F={fc[k,5,1]:4d}) SC2={fc[k,6,2]:2d}(F={fc[k,6,1]:4d}) Q1={fc[k,7,2]:2d}(F={fc[k,7,1]:4d}) Q2={fc[k,8,2]:2d}(F={fc[k,8,1]:4d}) | '
+          f'Mean(A*/A*Q/Post/SB1/QPT/FXP)={lat_mean[k,0]:.1f}/{lat_mean[k,1]:.1f}/{lat_mean[k,2]:.1f}/{lat_mean[k,3]:.1f}/{lat_mean[k,4]:.2f}/{lat_mean[k,5]:.2f} '
+          f'p99={lat_p99[k,0]:.1f}/{lat_p99[k,1]:.1f}/{lat_p99[k,2]:.1f}/{lat_p99[k,3]:.1f}/{lat_p99[k,4]:.1f}/{lat_p99[k,5]:.1f}')
+dfer = (tot_n01 - tot_n10) / totN
+se = math.sqrt(max(tot_n01 + tot_n10 - (tot_n01 - tot_n10)**2 / totN, 1.0)) / totN
+print(f'  POOLED (N={totN}): FER McN(n01={tot_n01}, n10={tot_n10}, p={mcnemar_p(tot_n01,tot_n10):.4f}) dFER={dfer:+.3e} 95%CI=[{dfer-1.96*se:+.3e},{dfer+1.96*se:+.3e}] UB95={dfer+1.645*se:+.3e}')
+duer = (tot_u01 - tot_u10) / totN
+seu = math.sqrt(max(tot_u01 + tot_u10 - (tot_u01 - tot_u10)**2 / totN, 1.0)) / totN
+print(f'  POOLED UER: McN(u01={tot_u01}, u10={tot_u10}, p={mcnemar_p(tot_u01,tot_u10):.4f}) dUER={duer:+.3e} 95%CI=[{duer-1.96*seu:+.3e},{duer+1.96*seu:+.3e}]')
+
+# Matplotlib IEEE figures
+plt.rcParams.update({
+    'font.family': 'serif',
+    'font.serif': ['Times New Roman', 'DejaVu Serif'],
+    'font.size': 8,
+    'axes.labelsize': 8,
+    'axes.titlesize': 8,
+    'legend.fontsize': 6.0,
+    'xtick.labelsize': 7.5,
+    'ytick.labelsize': 7.5,
+    'lines.linewidth': 1.35,
+    'pdf.fonttype': 42,
+    'ps.fonttype': 42,
+})
+
+# Figure 3: Latency CCDF (64 states, L=126, rank 32)
+fig, ax = plt.subplots(figsize=(3.45, 2.25))
+series = [
+    (wm64[5],       'Lazy-SLVD',               '#8e44ad', '--', 1.10),
+    (wm64[0],       'A* (eager)',              '#c0392b', '-',  1.25),
+    (wm64[2],       r'A*-FP-$\mu^{(1)}$',      '#e67e22', '-.', 1.25),
+    (wm64[12],      'Post-255',                '#2980b9', '--', 1.25),
+    (wm64[16],      'SB-Post-255 (1 KiB)',     '#16a085', '-.', 1.30),
+    (wm64[18],      'SB-Jump-QPT',             '#7f8c8d', ':',  1.30),
+    (wm64[21],      'SB-Post-255-QPT (1 KiB)', '#1b7a43', '-',  1.65),
+    (wm64[4],       'A*-FP-QPT (Thm. 2)',      '#d35400', '-',  1.45),
+    (fm32['wm'][0], 'FXP-SB-Post-QPT (i16)',   '#083b1d', '-',  1.70),
+]
+y_ccdf = 1.0 - np.arange(1, 2049) / 2049.0
+for arr, name, color, ls, lw in series:
+    ax.plot(np.sort(arr), y_ccdf, label=name, color=color, linestyle=ls, linewidth=lw)
+ax.axhline(0.01, color='#444444', linestyle=':', linewidth=0.8, alpha=0.8)
+ax.text(240, 0.012, 'p99', fontsize=7, color='#444444')
+ax.set_yscale('log')
+ax.set_xlim(0, 460)
+ax.set_ylim(5e-4, 1.0)
+ax.set_xlabel(r'Per-word median single-call time ($\mu$s)')
+ax.set_ylabel(r'Tail probability $\Pr(T > t)$')
+ax.grid(True, which='major', linestyle='--', linewidth=0.4, alpha=0.45)
+ax.legend(loc='upper right', ncol=2, frameon=True, framealpha=0.94, edgecolor='#cccccc', handlelength=1.45, columnspacing=0.5, fontsize=5.6)
+fig.tight_layout(pad=0.30)
+fig.savefig('latency_ccdf.pdf', bbox_inches='tight')
+fig.savefig('latency_ccdf.png', dpi=200, bbox_inches='tight')
+plt.close(fig)
+
+# Figure 4: Two-Panel SNR Sweep (FER/UER incl. 7-bit i16 + Supercode & Quotient-16 Bayes-Forney, & Latency!)
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.05, 2.55))
+
+def plot_nz(ax, x, cnts, N, *args, **kwargs):
+    m = cnts > 0
+    if m.any():
+        ax.semilogy(x[m], cnts[m] / N[m], *args, **kwargs)
+
+N_arr = fc[:, 0, 0].astype(float)
+plot_nz(ax1, ebn0, fc[:, 0, 1], N_arr, 'k:',  marker='o', ms=3.0, label='Viterbi (FER)')
+plot_nz(ax1, ebn0, fc[:, 1, 1], N_arr, 'b--', marker='s', ms=3.0, label='Rank 8 (FER)')
+plot_nz(ax1, ebn0, fc[:, 3, 1], N_arr, '-',   color='#1b7a43', marker='D', ms=3.4, lw=1.6, label='Rank 32 f64 (FER)')
+plot_nz(ax1, ebn0, fc[:, 4, 1], N_arr, 'none', marker='x', ms=4.8, mew=1.25, color='#083b1d', label='Rank 32 i16 (FER)')
+plot_nz(ax1, ebn0, fc[:, 3, 2], N_arr, '--',  color='#c0392b', marker='v', ms=3.3, label='Rank 32 raw (UER)')
+plot_nz(ax1, ebn0, fc[:, 5, 2], N_arr, '-.',  color='#e67e22', marker='^', ms=3.3, label=r'Supercode $\eta_{\rm conv}\leq 8.09$ (UER)')
+plot_nz(ax1, ebn0, fc[:, 7, 2], N_arr, ':',   color='#8e44ad', marker='*', ms=4.5, label=r'Quotient-16 $\eta_{\pi_1}\leq 5.32$ (UER)')
+
+ax1.set_xlabel(r'Information-bit $E_b/N_0$ (dB)')
+ax1.set_ylabel('Frame / Undetected Error Rate')
+ax1.set_xlim(0.9, 4.6)
+ax1.set_ylim(5e-6, 1.0)
+ax1.grid(True, which='both', linestyle='--', linewidth=0.35, alpha=0.45)
+ax1.legend(loc='upper right', frameon=True, framealpha=0.94, edgecolor='#cccccc', fontsize=5.3, handlelength=1.45)
+
+ax1_top = ax1.twiny()
+ax1_top.set_xlim(0.9 + 10*np.log10(R_eff), 4.6 + 10*np.log10(R_eff))
+ax1_top.set_xlabel(r'Channel $E_s/N_0$ (dB)', fontsize=7.0, labelpad=3)
+ax1_top.tick_params(labelsize=6.8)
+ax1_top.set_title('(a) FER (f64 vs. 7-bit i16) and certified UER', fontsize=7.8, pad=6)
+
+ax2.semilogy(ebn0, lat_p99[:, 0],  '--', color='#c0392b', marker='o', ms=2.8, lw=1.15, label='A* (p99)')
+ax2.semilogy(ebn0, lat_p99[:, 2],  '-.', color='#2980b9', marker='s', ms=2.8, lw=1.20, label='Post-255 (p99)')
+ax2.semilogy(ebn0, lat_p99[:, 4],  '-',  color='#1b7a43', marker='D', ms=3.2, lw=1.55, label='SB-Post-255-QPT (p99)')
+ax2.semilogy(ebn0, lat_p99[:, 5],  '-',  color='#083b1d', marker='^', ms=3.2, lw=1.55, label='FXP-SB-Post-QPT (p99)')
+ax2.semilogy(ebn0, lat_mean[:, 4], ':',  color='#1b7a43', marker='D', ms=2.6, lw=1.20, label='SB-Post-255-QPT (mean)')
+ax2.semilogy(ebn0, lat_mean[:, 5], ':',  color='#083b1d', marker='^', ms=2.6, lw=1.25, label='FXP-SB-Post-QPT (mean)')
+ax2.set_xlabel(r'Information-bit $E_b/N_0$ (dB)')
+ax2.set_ylabel(r'Single-call latency ($\mu$s)')
+ax2.set_xlim(0.9, 4.6)
+ax2.set_ylim(2.0, 1400)
+ax2.grid(True, which='both', linestyle='--', linewidth=0.35, alpha=0.45)
+ax2.legend(loc='upper right', frameon=True, framealpha=0.93, edgecolor='#cccccc', fontsize=5.3, ncol=2, columnspacing=0.45, handlelength=1.4)
+ax2.set_title('(b) Rank-32 single-call latency vs. $E_b/N_0$', fontsize=7.8, pad=22)
+
+fig.tight_layout(pad=0.35, w_pad=0.8)
+fig.savefig('fer_uer.pdf', bbox_inches='tight')
+fig.savefig('fer_uer.png', dpi=200, bbox_inches='tight')
+plt.close(fig)
+print('\n[Done] Generated all streamlined Rev57 LaTeX tables and publication figures!')

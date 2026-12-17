@@ -1,0 +1,382 @@
+import sys, time, subprocess
+import numpy as np
+import ctypes as c
+
+LABELS = [
+    'A*', 'A*-FP', 'A*-FP-mu1', 'A*-FP-mu2', 'A*-FP-QPT', 'Lazy-SLVD',
+    'Jump', 'Idx-50', 'Regen-50', 'Post-50',
+    'Idx-255', 'Regen-255', 'Post-255',
+    'SB-Jump', 'SB-Idx-50', 'SB-Idx-255', 'SB-Post-255', 'SB-Post-255-mu2',
+    'SB-Jump-QPT', 'SB-Idx-50-QPT', 'SB-Idx-255-QPT', 'SB-Post-255-QPT',
+    'Post+FP8', 'Post+FP8+BP', 'SB-Post-QPT16'
+]
+
+def crc(x, r=16):
+    a = np.full(len(x), (1 << r) - 1, dtype=np.int64)
+    poly = {8: 7, 12: 0x80f, 16: 4129}[r]
+    mask = (1 << r) - 1
+    for b in x.T:
+        a = ((a >> (r - 1)) ^ b) * poly ^ ((a << 1) & mask)
+    return a
+
+def make_H(m, L_stages, r=16):
+    k_info = L_stages - r - m
+    a = crc(np.zeros((1, k_info), dtype=np.int64), r)[0]
+    h = np.r_[
+        crc(np.eye(k_info, dtype=np.int64), r) ^ a,
+        1 << np.arange(r - 1, -1, -1),
+        np.zeros(m, dtype=np.int64),
+        a
+    ].astype(np.uint16)
+    v = np.zeros(1 << r, dtype=np.uint16)
+    for i in range(r):
+        v[1 << i:2 << i] = v[:1 << i] ^ h[i]
+    assert len(np.unique(v)) == len(v)
+    return np.argsort(v)[h].astype(np.uint16)
+
+def sim(seed, sigma, m, L_stages, n=2048, r=16):
+    k_info = L_stages - r - m
+    g = np.random.default_rng(seed)
+    x = g.integers(2, size=(n, k_info), dtype=np.int64)
+    cvals = crc(x, r)
+    cbits = (cvals[:, None] >> np.arange(r - 1, -1, -1)) & 1
+    u = np.c_[x, cbits, np.zeros((n, m), dtype=np.int64)].astype(np.uint8)
+    v = np.zeros(n, dtype=np.int64)
+    z = []
+    pols = {2: (7, 5), 3: (0o15, 0o17), 6: (0o133, 0o171)}[m]
+    for b in u.T:
+        v = (v >> 1) + (b.astype(np.int64) << m)
+        for pol in pols:
+            z.append(1 - 2 * (np.bitwise_count(v & pol).astype(np.int64) & 1))
+    y = np.ascontiguousarray(np.array(z, dtype=np.float64).T + sigma * g.standard_normal((n, 2 * L_stages)))
+    return y, u
+
+def load_go(dll_name):
+    go = c.CDLL('./' + dll_name).go56
+    go.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
+    go.restype = None
+    return go
+
+def load_fxp(dll_name):
+    go = c.CDLL('./' + dll_name).go56_fxp
+    go.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
+    go.restype = None
+    return go
+
+def call_go(go, H, method, y, rank, L_stages):
+    n = len(y)
+    out = np.empty((n, L_stages), dtype=np.uint8)
+    cost = np.empty(n, dtype=np.float64)
+    st = np.empty((n, 4), dtype=np.float64)
+    go(y.ctypes.data, H.ctypes.data, method, n, rank, out.ctypes.data, cost.ctypes.data, st.ctypes.data)
+    return out, cost, st
+
+def call_fxp(go, H, y, rank, pre_quant, L_stages=126):
+    n = len(y)
+    out = np.empty((n, L_stages), dtype=np.uint8)
+    cost = np.empty(n, dtype=np.float64)
+    st = np.empty((n, 4), dtype=np.float64)
+    go(y.ctypes.data, H.ctypes.data, n, rank, pre_quant, out.ctypes.data, cost.ctypes.data, st.ctypes.data)
+    return out, cost, st
+
+def run_rep_main(rep):
+    assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
+    rng = np.random.default_rng(4343 + rep)
+    t0 = time.time()
+    n_m = len(LABELS)
+    for m in (6, 3, 2):
+        L = 120 + m
+        go_w = load_go(f'w57_{m}.dll')
+        go_z = load_go(f'z57_{m}.dll')
+        seed = 509000 + m
+        sigma = np.random.default_rng(seed + 100).choice([0.85, 1.0, 1.15], (2048, 1))
+        y, u = sim(seed, sigma, m, L, n=2048, r=16)
+        H = make_H(m, L, 16)
+        for B in (32, 16):
+            ref_o, ref_c, _ = call_go(go_w, H, 0, y, B, L)
+            ok = np.isfinite(ref_c)
+            assert not ref_o[ok, 120:].any()
+            assert np.array_equal(crc(ref_o[ok, :104].astype(np.int64), 16),
+                                  ref_o[ok, 104:120].astype(np.int64) @ (1 << np.arange(15, -1, -1)))
+            times = np.zeros((4, n_m, len(y)))
+            for sw in range(-1, 4):
+                for j in rng.permutation(n_m):
+                    o, b, st = call_go(go_w, H, int(j), y, B, L)
+                    assert np.array_equal(b, ref_c) and np.array_equal(o, ref_o), (rep, m, B, LABELS[j], (b != ref_c).sum(), (o != ref_o).any(1).sum())
+                    if sw >= 0:
+                        times[sw, j] = st[:, 0]
+            meas = np.zeros((n_m, len(y), 3))
+            if rep == 1:
+                for j in range(n_m):
+                    o, b, st = call_go(go_z, H, j, y, B, L)
+                    assert np.array_equal(b, ref_c) and np.array_equal(o, ref_o), ('meas', m, B, LABELS[j])
+                    meas[j] = st[:, 1:4]
+                xx = np.rint(y * 1024.0)
+                qout, qcost, _ = call_go(go_w, H, 0, xx, B, L)
+                dif = []
+                for j in range(n_m):
+                    o, b, _ = call_go(go_w, H, j, xx, B, L)
+                    assert np.array_equal(qcost, b), ('quant', m, B, LABELS[j])
+                    dif.append(int((o != qout).any(1).sum()))
+                if m == 6 and B == 32:
+                    # Verify strict output scale invariance & degree-1 cost homogeneity across exact powers of two (2^{\pm 830}) and decimal 10^{\pm 250}!
+                    for sc, tol in ((2.0**-830, 0.0), (2.0**830, 0.0), (1e-250, 1e-11), (1e250, 1e-11)):
+                        ys = np.ascontiguousarray(y[:256] * sc)
+                        o0, c0, _ = call_go(go_w, H, 0, ys, B, L)
+                        fin = np.isfinite(c0)
+                        assert np.array_equal(fin, np.isfinite(ref_c[:256]))
+                        assert np.array_equal(o0[fin], ref_o[:256][fin])
+                        nz = fin & (ref_c[:256] > 0)
+                        rel_err = float(np.max(np.abs(c0[nz] / (ref_c[:256][nz] * sc) - 1.0)))
+                        assert rel_err <= tol, ('homogeneity', sc, rel_err)
+                        for mj in (2, 3, 4, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24):
+                            os_, cs_, _ = call_go(go_w, H, mj, ys, B, L)
+                            assert np.array_equal(cs_, c0) and np.array_equal(os_, o0), ('scale', sc, LABELS[mj])
+                    print('  [Verified] Output scale invariance & exact degree-1 cost homogeneity at 2^{\pm 830} (0.0 err) and 10^{\pm 250} (<1e-11) across all 13 Order-1/2/Dual-QPT arms!', flush=True)
+            else:
+                qout = np.empty(0); qcost = np.empty(0); dif = []
+            np.savez_compressed(f'v57_m{m}_r{B}_rep{rep}.npz',
+                                times=times, meas=meas, out=ref_o, cost=ref_c, u=u,
+                                qout=qout, qcost=qcost, dif=dif, labels=LABELS)
+        if m == 6:
+            fxp_w = load_fxp('w57_6.dll')
+            fxp_z = load_fxp('z57_6.dll')
+            for B in (32, 16):
+                ftimes = np.zeros((4, 2, len(y)))
+                for sw in range(-1, 4):
+                    for mode in (0, 1):
+                        fo, fc, fst = call_fxp(fxp_w, H, y, B, 1 - mode, L)
+                        okf = np.isfinite(fc)
+                        assert not fo[okf, 120:].any()
+                        assert np.array_equal(crc(fo[okf, :104].astype(np.int64), 16),
+                                              fo[okf, 104:120].astype(np.int64) @ (1 << np.arange(15, -1, -1)))
+                        if sw >= 0: ftimes[sw, mode] = fst[:, 0]
+                fmeas = np.zeros((2, len(y), 3))
+                if rep == 1:
+                    for mode in (0, 1):
+                        fo, fc, fst = call_fxp(fxp_z, H, y, B, 1 - mode, L)
+                        fmeas[mode] = fst[:, 1:4]
+                np.savez_compressed(f'v57_fxp_r{B}_rep{rep}.npz',
+                                    times=ftimes, meas=fmeas, out=fo, cost=fc, u=u)
+    print(f'[Rep {rep}] Main 25-method + int16 FXP sweep done in {time.time() - t0:.1f}s', flush=True)
+
+def run_rep_256(rep):
+    assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
+    rng = np.random.default_rng(5600 + rep)
+    t0 = time.time()
+    L = 256
+    go_w = load_go('w57_256.dll')
+    go_z = load_go('z57_256.dll')
+    seed = 540256
+    sigma = np.random.default_rng(seed + 100).choice([0.85, 1.0, 1.15], (2048, 1))
+    y, u = sim(seed, sigma, 6, L, n=2048, r=16)
+    H = make_H(6, L, 16)
+    sub_methods = [0, 1, 2, 3, 4, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+    sub_labels = [LABELS[i] for i in sub_methods]
+    B = 32
+    ref_o, ref_c, _ = call_go(go_w, H, 0, y, B, L)
+    ok = np.isfinite(ref_c)
+    assert not ref_o[ok, 250:].any()
+    assert np.array_equal(crc(ref_o[ok, :234].astype(np.int64), 16),
+                          ref_o[ok, 234:250].astype(np.int64) @ (1 << np.arange(15, -1, -1)))
+    times = np.zeros((4, len(sub_methods), len(y)))
+    for sw in range(-1, 4):
+        for idx in rng.permutation(len(sub_methods)):
+            mj = sub_methods[idx]
+            o, b, st = call_go(go_w, H, mj, y, B, L)
+            assert np.array_equal(b, ref_c) and np.array_equal(o, ref_o), ('L256', rep, sub_labels[idx])
+            if sw >= 0:
+                times[sw, idx] = st[:, 0]
+    meas = np.zeros((len(sub_methods), len(y), 3))
+    if rep == 1:
+        for idx, mj in enumerate(sub_methods):
+            o, b, st = call_go(go_z, H, mj, y, B, L)
+            assert np.array_equal(b, ref_c) and np.array_equal(o, ref_o), ('L256 meas', sub_labels[idx])
+            meas[idx] = st[:, 1:4]
+    np.savez_compressed(f'v57_L256_rep{rep}.npz',
+                        times=times, meas=meas, out=ref_o, cost=ref_c, u=u,
+                        methods=sub_methods, labels=sub_labels)
+    print(f'[Rep {rep}] L=256 Flagless 16-method benchmark done in {time.time() - t0:.1f}s', flush=True)
+
+def compute_logZ_ex(y, sig):
+    N = len(y); S = 64
+    c0 = np.zeros((S, 2)); c1 = np.zeros((S, 2))
+    for q in range(S):
+        for b in (0, 1):
+            reg = q | (b << 6)
+            c0[q, b] = 1 - 2*(bin(reg & 0o133).count('1') & 1)
+            c1[q, b] = 1 - 2*(bin(reg & 0o171).count('1') & 1)
+    p0 = np.array([2*(q & 31) for q in range(S)]); p1 = p0 + 1; bit = np.array([q >> 5 for q in range(S)])
+    s0_p0 = c0[p0, bit]; s1_p0 = c1[p0, bit]; s0_p1 = c0[p1, bit]; s1_p1 = c1[p1, bit]
+    inv_s2 = 1.0 / (sig * sig)
+    out = np.empty(N, dtype=np.float64)
+    BS = 4096
+    for s in range(0, N, BS):
+        yb = y[s:s+BS]; nb = len(yb)
+        lA = np.full((nb, S), -np.inf); lA[:, 0] = 0.0
+        mA = np.full((nb, S), -np.inf); mA[:, 0] = 0.0
+        for t in range(126):
+            y0 = yb[:, 2*t:2*t+1] * inv_s2; y1 = yb[:, 2*t+1:2*t+2] * inv_s2
+            a0 = lA[:, p0] + y0*s0_p0 + y1*s1_p0
+            a1 = lA[:, p1] + y0*s0_p1 + y1*s1_p1
+            mx = np.maximum(a0, a1)
+            with np.errstate(invalid='ignore'):
+                diff = np.where(np.isfinite(mx), np.abs(a0 - a1), np.inf)
+            lA = np.where(np.isfinite(mx), mx + np.log1p(np.exp(-diff)), -np.inf)
+            mA = np.maximum(mA[:, p0] + y0*s0_p0 + y1*s1_p0, mA[:, p1] + y0*s0_p1 + y1*s1_p1)
+            if t >= 120:
+                lA[:, 32:] = -np.inf; mA[:, 32:] = -np.inf
+        out[s:s+BS] = lA[:, 0] - mA[:, 0]
+    return out
+
+def compute_logZ_quot16(y, H, sig):
+    # Exact 4-bit Quotient Log-MAP partition excess: log sum_{x in C_conv : (H x)&15 == 0} exp(-(J(x)-J(x0))/sig^2)
+    N = len(y); S = 64
+    c0 = np.zeros((S, 2)); c1 = np.zeros((S, 2))
+    for q in range(S):
+        for b in (0, 1):
+            reg = q | (b << 6)
+            c0[q, b] = 1 - 2*(bin(reg & 0o133).count('1') & 1)
+            c1[q, b] = 1 - 2*(bin(reg & 0o171).count('1') & 1)
+    p0 = np.array([2*(q & 31) for q in range(S)]); p1 = p0 + 1; bit = np.array([q >> 5 for q in range(S)])
+    s0_p0 = c0[p0, bit]; s1_p0 = c1[p0, bit]; s0_p1 = c0[p1, bit]; s1_p1 = c1[p1, bit]
+    inv_s2 = 1.0 / (sig * sig)
+    h4 = (H[:126] & 15).astype(np.int32)
+    htgt = int(H[126] & 15)
+    out = np.empty(N, dtype=np.float64)
+    BS = 512
+    for s in range(0, N, BS):
+        yb = y[s:s+BS]; nb = len(yb)
+        lA = np.full((nb, S, 16), -np.inf); lA[:, 0, 0] = 0.0
+        mA = np.full((nb, S), -np.inf); mA[:, 0] = 0.0
+        for t in range(126):
+            y0 = yb[:, 2*t:2*t+1] * inv_s2; y1 = yb[:, 2*t+1:2*t+2] * inv_s2
+            a0 = lA[:, p0, :] + (y0*s0_p0 + y1*s1_p0)[:, :, None]
+            a1 = lA[:, p1, :] + (y0*s0_p1 + y1*s1_p1)[:, :, None]
+            mx = np.maximum(a0, a1)
+            with np.errstate(invalid='ignore'):
+                diff = np.where(np.isfinite(mx), np.abs(a0 - a1), np.inf)
+            lN = np.where(np.isfinite(mx), mx + np.log1p(np.exp(-diff)), -np.inf)
+            ht = h4[t]
+            if ht != 0:
+                perm = np.arange(16) ^ ht
+                lN[:, 32:, :] = lN[:, 32:, :][:, :, perm]
+            lA = lN
+            mA = np.maximum(mA[:, p0] + y0*s0_p0 + y1*s1_p0, mA[:, p1] + y0*s0_p1 + y1*s1_p1)
+            if t >= 120:
+                lA[:, 32:, :] = -np.inf; mA[:, 32:] = -np.inf
+        out[s:s+BS] = lA[:, 0, htgt] - mA[:, 0]
+    return out
+
+def run_snr_sweep():
+    assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
+    t0 = time.time()
+    L = 126
+    R_eff = 104.0 / 252.0
+    go_w = load_go('w57_6.dll')
+    fxp_w = load_fxp('w57_6.dll')
+    H = make_H(6, L, 16)
+    ebn0_db = np.array([1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5])
+    n_words_list = [16384, 16384, 32768, 65536, 131072, 131072, 131072, 131072]
+    ranks = [8, 16, 32]
+    # fer_counts: [snr, mode, 3=(N, fer_cnt, uer_cnt)]
+    # 0=Vit, 1=r8, 2=r16, 3=r32(f64), 4=r32(i16),
+    # 5=Supercode eta_conv<=8.09, 6=Supercode eta_conv<=7.09,
+    # 7=Quotient-16 eta_pi1<=5.32, 8=Quotient-16 eta_pi1<=4.32
+    fer_counts = np.zeros((len(ebn0_db), 9, 3), dtype=np.int64)
+    # paired_mcnemar: [snr, 4=(fer_n01, fer_n10, uer_n01, uer_n10)] where n01 = f64 ok & i16 fail, n10 = f64 fail & i16 ok
+    paired_mcnemar = np.zeros((len(ebn0_db), 4), dtype=np.int64)
+    lat_methods = [0, 4, 12, 16, 21]
+    lat_labels = ['A*', 'A*-FP-QPT', 'Post-255', 'SB-Post-255', 'SB-Post-255-QPT', 'FXP-SB-Post-QPT']
+    lat_mean = np.zeros((len(ebn0_db), len(lat_labels)))
+    lat_med  = np.zeros((len(ebn0_db), len(lat_labels)))
+    lat_p99  = np.zeros((len(ebn0_db), len(lat_labels)))
+    crc_fail_rate = np.zeros(len(ebn0_db))
+
+    for si, (eb, nw) in enumerate(zip(ebn0_db, n_words_list)):
+        sig = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (eb / 10.0))))
+        y, u = sim(650000 + si * 1000, sig, 6, L, n=nw, r=16)
+        o32 = None; c32 = None
+        for ri, rk in enumerate(ranks):
+            o, cost, _ = call_go(go_w, H, 21, y, rk, L)
+            if ri == 0:
+                vit_ok = (cost == 0.0)
+                vit_eq = (o == u).all(axis=1)
+                fer_counts[si, 0] = [nw, int((~(vit_ok & vit_eq)).sum()), int((vit_ok & ~vit_eq).sum())]
+            ok = np.isfinite(cost)
+            eq = (o == u).all(axis=1)
+            fer_counts[si, ri + 1] = [nw, int((~(ok & eq)).sum()), int((ok & ~eq).sum())]
+            if rk == 32:
+                o32, c32 = o, cost
+        fo, fc, _ = call_fxp(fxp_w, H, y, 32, 1, L)
+        fok = np.isfinite(fc); feq = (fo == u).all(axis=1)
+        fer_counts[si, 4] = [nw, int((~(fok & feq)).sum()), int((fok & ~feq).sum())]
+        # Exact paired McNemar discordant counts (f64 vs i16)
+        ok32 = np.isfinite(c32); eq32 = (o32 == u).all(axis=1)
+        f64_fail = ~(ok32 & eq32); i16_fail = ~(fok & feq)
+        f64_uer  = (ok32 & ~eq32); i16_uer  = (fok & ~feq)
+        paired_mcnemar[si] = [
+            int((~f64_fail &  i16_fail).sum()),
+            int(( f64_fail & ~i16_fail).sum()),
+            int((~f64_uer  &  i16_uer ).sum()),
+            int(( f64_uer  & ~i16_uer ).sum()),
+        ]
+        # Deferred Exact Supercode (eta_conv) AND 4-bit Quotient (eta_pi1) Bayes-Forney certificates
+        fb = ok32 & (c32 > 0.0)
+        sc_conv = np.full(nw, -1e9); sc_q16 = np.full(nw, -1e9)
+        if fb.any():
+            lz_conv = compute_logZ_ex(y[fb], sig)
+            lz_q16  = compute_logZ_quot16(y[fb], H, sig)
+            eta_conv = lz_conv + c32[fb] / (sig * sig)
+            eta_q16  = lz_q16  + c32[fb] / (sig * sig)
+            assert (eta_q16 <= eta_conv + 1e-10).all() and (eta_q16 >= -1e-10).all()
+            sc_conv[fb] = eta_conv
+            sc_q16[fb]  = eta_q16
+        for ti, tau in enumerate((16.0*np.log(2.0) - 3.0, 16.0*np.log(2.0) - 4.0)):
+            acc = ok32 & ((c32 == 0.0) | (sc_conv <= tau))
+            fer_counts[si, 5 + ti] = [nw, int((~(acc & eq32)).sum()), int((acc & ~eq32).sum())]
+        for ti, tau in enumerate((12.0*np.log(2.0) - 3.0, 12.0*np.log(2.0) - 4.0)):
+            acc = ok32 & ((c32 == 0.0) | (sc_q16 <= tau))
+            fer_counts[si, 7 + ti] = [nw, int((~(acc & eq32)).sum()), int((acc & ~eq32).sum())]
+
+        y_lat = np.ascontiguousarray(y[:4096])
+        _, c_ref, _ = call_go(go_w, H, 21, y_lat, 32, L)
+        crc_fail_rate[si] = float((c_ref > 0.0).mean())
+        rng = np.random.default_rng(7700 + si)
+        ts = np.zeros((3, len(lat_labels), len(y_lat)))
+        for sw in range(-1, 3):
+            for idx in rng.permutation(len(lat_labels)):
+                if idx < len(lat_methods):
+                    _, _, st = call_go(go_w, H, lat_methods[idx], y_lat, 32, L)
+                else:
+                    _, _, st = call_fxp(fxp_w, H, y_lat, 32, 1, L)
+                if sw >= 0:
+                    ts[sw, idx] = st[:, 0]
+        for idx in range(len(lat_labels)):
+            flat = ts[:, idx, :].ravel()
+            lat_mean[si, idx] = flat.mean()
+            lat_med[si, idx]  = np.median(flat)
+            lat_p99[si, idx]  = np.percentile(flat, 99)
+        print(f'  SNR {eb:.1f} dB (N={nw:6d}): Mean(Post/SB1/QPT/FXP)={lat_mean[si,2]:.2f}/{lat_mean[si,3]:.2f}/{lat_mean[si,4]:.2f}/{lat_mean[si,5]:.2f}us | p99={lat_p99[si,2]:.1f}/{lat_p99[si,3]:.1f}/{lat_p99[si,4]:.1f}/{lat_p99[si,5]:.1f}us | UER(r32/i16/SC1/SC2/Q1/Q2)={fer_counts[si,3,2]}/{fer_counts[si,4,2]}/{fer_counts[si,5,2]}/{fer_counts[si,6,2]}/{fer_counts[si,7,2]}/{fer_counts[si,8,2]} | McN({paired_mcnemar[si,0]},{paired_mcnemar[si,1]})', flush=True)
+
+    np.savez_compressed('v57_snr_sweep.npz',
+                        ebn0_db=ebn0_db, R_eff=R_eff, fer_counts=fer_counts,
+                        paired_mcnemar=paired_mcnemar,
+                        lat_labels=lat_labels, lat_mean=lat_mean, lat_med=lat_med,
+                        lat_p99=lat_p99, crc_fail_rate=crc_fail_rate)
+    print(f'[SNR Sweep] Completed in {time.time() - t0:.1f}s', flush=True)
+
+if __name__ == '__main__':
+    cmd = sys.argv[1]
+    if cmd == 'all':
+        for rep in (1, 2, 3):
+            subprocess.check_call([sys.executable, __file__, 'main', str(rep)])
+        for rep in (1, 2, 3):
+            subprocess.check_call([sys.executable, __file__, 'l256', str(rep)])
+        subprocess.check_call([sys.executable, __file__, 'snr'])
+    elif cmd == 'main':
+        run_rep_main(int(sys.argv[2]))
+    elif cmd == 'l256':
+        run_rep_256(int(sys.argv[2]))
+    elif cmd == 'snr':
+        run_snr_sweep()
