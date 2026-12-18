@@ -93,9 +93,10 @@ def fmt_lbl(i):
     return lbl
 
 # Table II: med.tex (13 core methods x 2 ranks = 26 crisp rows!)
+MED_ORDER = [0, 2, 3, 4, 5, 12, 13, 14, 16, 18, 21]
 med_rows = []
 for r in (16, 32):
-    for i in MAIN_ORDER:
+    for i in MED_ORDER:
         vals = [f'{v:.1f}' for m in (2, 3, 6) for v in D[(m, r)]['stats'][i, :2]]
         med_rows.append([fmt_lbl(i), r] + vals)
 tab('med', 'llrrrrrr',
@@ -136,8 +137,7 @@ tab('capacity', 'lrrrrrr',
 # Table IV top: ablation.tex (streamlined 8-row progression!)
 abl_items = [
     (12, r'Post-255 (baseline, $D{=}50$, 1021~B)'),
-    (22, r'\quad + Props.\ 5--6 (ZNM-FP8 $\underline{\mu}^{(1)}$, $D{=}255$)'),
-    (23, r'\quad + Prop.\ 7 (Direct-probe bypass)'),
+    (23, r'\quad + Props.\ 5--7 (ZNM-FP8 $\underline{\mu}^{(1)}$, bypass)'),
     (16, r'\quad + Prop.\ 8 (Edge-capped $B_8$, SB-Post-255)'),
     (17, r'\quad + Thm.\ 1 (Tier-3 $\underline{\mu}^{(1,2)}$, SB-Post-255-$\mu^{(2)}$)'),
     (24, r'\quad + Thm.\ 2a (Tier-3 Single-QPT-16, $E_2{=}4L$)'),
@@ -183,7 +183,7 @@ m256 = z256[0]['meas']
 sub_methods = [int(x) for x in z256[0]['methods']]
 wm256 = np.median(t256.reshape(12, len(sub_methods), 2048), axis=0)
 p256 = t256.transpose(2, 0, 1, 3).reshape(len(sub_methods), -1)
-SHOW_256 = [0, 3, 4, 12, 13, 14, 16, 18, 19, 20, 21]
+SHOW_256 = [0, 3, 4, 12, 13, 16, 21]
 pos256 = {mj: k for k, mj in enumerate(sub_methods)}
 l256_rows = []
 for mj in SHOW_256:
@@ -209,7 +209,7 @@ if Path(data_path('v57_fxp256_rep1.npz')).exists():
     fp256 = ft256.transpose(2, 0, 1, 3).reshape(3, -1)
     fm256 = f256s[0]['meas']
     FXP256 = dict(wm=fwm256, pooled=fp256, meas=fm256)
-    for fi, flbl in [(0, r'\textbf{FXP-SB-Post-QPT} (flagless, \texttt{i16})'), (2, r'\textbf{FXP-SB-Post-Nib17} (flagless, 4b)')]:
+    for fi, flbl in [(0, r'\textbf{FXP-SB-Post-QPT} (flagless, \texttt{i16})')]:
         l256_rows.append([
             flbl,
             f'{np.median(fp256[fi]):.1f}',
@@ -224,14 +224,13 @@ tab('l256', 'lrrrrrrr',
     r'Method (64 states, $L{=}256$, $r{=}32$) & Med. & p99 & WM-p99 & Max & KiB & Nodes & Edges',
     l256_rows)
 
-# Table V: errors.tex
+# Table VI: errors.tex (compact side-by-side r=16 & r=32, Erasure = 2048 - Corr - Wr)
 err_rows = []
 for m in (2, 3, 6):
-    for r in (16, 32):
-        dd = D[(m, r)]
-        err_rows.append([1 << m, r, dd['g'], dd['w'], 2048 - dd['g'] - dd['w'], dd['qdiff']])
-err_rows.append(['64 (i16)', 32, FXP[32]['g'], FXP[32]['w'], 2048 - FXP[32]['g'] - FXP[32]['w'], '--'])
-tab('errors', 'lrrrrr', 'States & $r$ & Correct & Wrong & Erasure & Changed', err_rows)
+    d16, d32 = D[(m, 16)], D[(m, 32)]
+    err_rows.append([1 << m, f'{d16["g"]}/{d16["w"]}', d16['qdiff'], f'{d32["g"]}/{d32["w"]}', d32['qdiff']])
+err_rows.append(['64 (i16)', '--', '--', f'{FXP[32]["g"]}/{FXP[32]["w"]}', '--'])
+tab('errors', 'lrrrr', r'States & \multicolumn{2}{c}{$r{=}16$ (C/W, Chg)} & \multicolumn{2}{c}{$r{=}32$ (C/W, Chg)}', err_rows)
 
 # Supplement Tables S2, S3: ALL 25 methods
 for r in (16, 32):
@@ -566,6 +565,8 @@ if v63_p.exists():
         (10, 'FXP-SB-Post-Nib17 (dense)',  False),
         (11, 'FXP-SB-Post-SpNib17 (4b)',   True),
     ]
+    if len(labels63) > 12:
+        sp_rows.append((12, 'FXP-SpNib17 ($P{=}512$ MR)', True))
     out_sp = [
         r'\begin{tabular}{lrrrr|rrrr}\toprule',
         r'& \multicolumn{4}{c|}{$L=126$, rank 32 ($P{=}1856$)} & \multicolumn{4}{c}{Flagless $L=256$, rank 32 ($P{=}2560$)}\\',
@@ -598,4 +599,4 @@ if v63_p.exists():
         r = v63['iso_res'][si]
         print(f'  Iso-UER {eb:.1f} dB: SC UER={int(r[0])} FER={int(r[1])} | Q16(tau={r[4]:.2f}) UER={int(r[2])} FER={int(r[3])} (saved {int(r[5])})')
 
-print(f'\n[Done] Generated all streamlined Rev63 LaTeX tables and publication figures in {OUT_DIR}!')
+print(f'\n[Done] Generated all streamlined Rev64 LaTeX tables and publication figures in {OUT_DIR}!')

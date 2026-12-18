@@ -799,6 +799,7 @@ def run_v63_sparse():
         'SB-Post-SpQPT P512-C', 'SB-Post-SpQPT P512-MR',
         'FXP-SB-Post-QPT (dense)', 'FXP-SB-Post-SpQPT',
         'FXP-SB-Post-Nib17 (dense)', 'FXP-SB-Post-SpNib17',
+        'FXP-SB-Post-SpNib17 P512',
     ]
     def make_arms(pcap):
         return [
@@ -808,6 +809,7 @@ def run_v63_sparse():
             (5, 512,  1), (5, 512,  0),
             (6, pcap, 0), (8, pcap, 0),
             (7, pcap, 0), (9, pcap, 0),
+            (9, 512,  0),
         ]
     def load_sp(dll_name):
         fn = c.CDLL('./' + dll_name).go63_sparse
@@ -876,6 +878,12 @@ def run_v63_sparse():
                 o1 = np.zeros((512, Lx), dtype=np.uint8); c1 = np.zeros(512); s1 = np.zeros(512 + 7)
                 fn_w(yq.ctypes.data, Hx.ctypes.data, md, 512, rk, pc, 0, o1.ctypes.data, c1.ctypes.data, s1.ctypes.data)
                 assert np.array_equal(c0, c1), ('Rounded cost mismatch', Lx, rk, md, pc)
+            of0 = np.zeros((512, Lx), dtype=np.uint8); cf0 = np.zeros(512); sf0 = np.zeros(512 + 7)
+            fn_w(yq.ctypes.data, Hx.ctypes.data, 6, 512, rk, pcap, 0, of0.ctypes.data, cf0.ctypes.data, sf0.ctypes.data)
+            for md, pc in [(8, pcap), (9, pcap), (9, 512)]:
+                of1 = np.zeros((512, Lx), dtype=np.uint8); cf1 = np.zeros(512); sf1 = np.zeros(512 + 7)
+                fn_w(yq.ctypes.data, Hx.ctypes.data, md, 512, rk, pc, 0, of1.ctypes.data, cf1.ctypes.data, sf1.ctypes.data)
+                assert np.array_equal(cf0, cf1), ('FXP Rounded cost mismatch', Lx, rk, md, pc)
         # Dyadic 2^+/-830 exact homogeneity check on 256 words (f64 sparse & FXP sparse Nib17)
         y256 = np.ascontiguousarray(yx[:256])
         for md in (1, 5, 8, 9):

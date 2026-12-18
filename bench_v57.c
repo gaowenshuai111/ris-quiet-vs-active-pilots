@@ -5177,31 +5177,37 @@ __declspec(dllexport) void go60_qpt_pareto(const double* z, const tag* h, int mo
 #define SP_POOL63_NIB 1856
 #endif
 
+// Sentinel-encoded branchless sparse pool:
+// pool[0] = all-0 (admissible omitted active state), pool[1] = all-255 (inactive state),
+// pool[2 .. P+1] = packed active QPT vectors; idx[row][q] maps (row,q) -> pool slot with ZERO popcnt/branches!
 typedef struct {
- alignas(32) byte pool[SP_POOL63_F64][32];
+ byte* pool;
  alignas(32) byte nu_root[32];
+ alignas(32) uint16_t idx[S2_ROWS56][Q];
  U64 A_mask[T];
  U64 L_mask[T];
- int16_t row_off[S2_ROWS56];
  double delta_lo;
+ byte has_skips;
 } Dual16Sp63;
 
 typedef struct {
- alignas(32) byte pool[SP_POOL63_FXP][32];
+ byte* pool;
  alignas(32) byte nu_root[32];
+ alignas(32) uint16_t idx[S2_ROWS56][Q];
  U64 A_mask[T];
  U64 L_mask[T];
- int16_t row_off[S2_ROWS56];
  uint32_t mult_lo;
+ byte has_skips;
 } Dual16FxpSp63;
 
 typedef struct {
- alignas(16) byte pool[SP_POOL63_NIB][16];
+ byte* pool;
  alignas(32) byte nu_root[32];
+ alignas(32) uint16_t idx[S2_ROWS56][Q];
  U64 A_mask[T];
  U64 L_mask[T];
- int16_t row_off[S2_ROWS56];
  uint32_t mult_nib;
+ byte has_skips;
 } Dual16FxpSpNib63;
 
 typedef struct { long long active_sum, losing_sum, dense_sum, calls, skip_calls; } SpStats63;
@@ -5250,13 +5256,16 @@ static int admit_rows_63(const U64* A_mask, int16_t* row_off, int pool_cap, int 
  return skipped;
 }
 
-static inline uint64_t quant8_f64_63(const double* g, __m256d vsc, __m256d vcap, __m256d vinv, __m256d v254, __m256d v255, __m256d vz, int deg){
+static inline uint64_t quant8_f64_63(const double* g, __m256d vsc, __m256d vcap, __m256d vinv, __m256d v254, __m256d v255, __m256d vz, int deg, int unit_sc){
  __m256d a0 = _mm256_loadu_pd(g), a1 = _mm256_loadu_pd(g + 4);
  __m256d o0 = _mm256_cmp_pd(a0, vcap, _CMP_GT_OQ), o1 = _mm256_cmp_pd(a1, vcap, _CMP_GT_OQ);
  __m256d q0, q1;
  if(deg){
   q0 = _mm256_blendv_pd(vz, v255, o0);
   q1 = _mm256_blendv_pd(vz, v255, o1);
+ }else if(unit_sc){
+  q0 = _mm256_blendv_pd(_mm256_min_pd(_mm256_max_pd(_mm256_mul_pd(a0, vinv), vz), v254), v255, o0);
+  q1 = _mm256_blendv_pd(_mm256_min_pd(_mm256_max_pd(_mm256_mul_pd(a1, vinv), vz), v254), v255, o1);
  }else{
   q0 = _mm256_blendv_pd(_mm256_min_pd(_mm256_max_pd(_mm256_mul_pd(_mm256_mul_pd(a0, vsc), vinv), vz), v254), v255, o0);
   q1 = _mm256_blendv_pd(_mm256_min_pd(_mm256_max_pd(_mm256_mul_pd(_mm256_mul_pd(a1, vsc), vinv), vz), v254), v255, o1);
@@ -5266,7 +5275,7 @@ static inline uint64_t quant8_f64_63(const double* g, __m256d vsc, __m256d vcap,
  return (uint64_t)_mm_cvtsi128_si64(p);
 }
 
-static inline void quant64_fxp_63(const int16_t* gt, int16_t cap, uint32_t inv_q, __m256i* g0_out, __m256i* g1_out){
+static inline void quant64_fxp_63(const int16_t* gt, int16_t cap, int sh, __m256i vinv, __m256i* g0_out, __m256i* g1_out){
  const __m256i vcap = _mm256_set1_epi16(cap), v255 = _mm256_set1_epi16(255);
  if(cap <= 0){
   for(int h = 0; h < 2; h++){
@@ -5277,32 +5286,20 @@ static inline void quant64_fxp_63(const int16_t* gt, int16_t cap, uint32_t inv_q
    __m256i p = _mm256_permute4x64_epi64(_mm256_packus_epi16(oa, ob), 0xD8);
    if(h == 0) *g0_out = p; else *g1_out = p;
   }
- }else if(inv_q <= 65535u){
-  const __m256i vinv = _mm256_set1_epi16((short)(uint16_t)inv_q);
+ }else{
+  const __m128i vsh = _mm_cvtsi32_si128(sh);
   for(int h = 0; h < 2; h++){
    __m256i a = _mm256_loadu_si256((const __m256i*)(gt + 32*h));
    __m256i b = _mm256_loadu_si256((const __m256i*)(gt + 32*h + 16));
-   __m256i qa = _mm256_mulhi_epu16(a, vinv), qb = _mm256_mulhi_epu16(b, vinv);
+   __m256i as = sh ? _mm256_sll_epi16(a, vsh) : a;
+   __m256i bs = sh ? _mm256_sll_epi16(b, vsh) : b;
+   __m256i qa = _mm256_mulhi_epu16(as, vinv), qb = _mm256_mulhi_epu16(bs, vinv);
    __m256i ma = _mm256_cmpgt_epi16(a, vcap), mb = _mm256_cmpgt_epi16(b, vcap);
    qa = _mm256_or_si256(_mm256_andnot_si256(ma, qa), _mm256_and_si256(ma, v255));
    qb = _mm256_or_si256(_mm256_andnot_si256(mb, qb), _mm256_and_si256(mb, v255));
    __m256i p = _mm256_permute4x64_epi64(_mm256_packus_epi16(qa, qb), 0xD8);
    if(h == 0) *g0_out = p; else *g1_out = p;
   }
- }else{
-  const __m256i vinv32 = _mm256_set1_epi32((int)inv_q);
-  alignas(32) byte out[64];
-  for(int j = 0; j < 64; j += 16){
-   __m256i v = _mm256_loadu_si256((const __m256i*)(gt + j));
-   __m256i o = _mm256_cmpgt_epi16(v, vcap);
-   __m256i lo32 = _mm256_srli_epi32(_mm256_mullo_epi32(_mm256_cvtepu16_epi32(_mm256_castsi256_si128(v)), vinv32), 16);
-   __m256i hi32 = _mm256_srli_epi32(_mm256_mullo_epi32(_mm256_cvtepu16_epi32(_mm256_extracti128_si256(v, 1)), vinv32), 16);
-   __m256i q16 = _mm256_permute4x64_epi64(_mm256_packus_epi32(lo32, hi32), 0xD8);
-   q16 = _mm256_or_si256(_mm256_andnot_si256(o, q16), _mm256_and_si256(o, v255));
-   _mm_storeu_si128((__m128i*)(out + j), _mm_packus_epi16(_mm256_castsi256_si128(q16), _mm256_extracti128_si256(q16, 1)));
-  }
-  *g0_out = _mm256_loadu_si256((const __m256i*)out);
-  *g1_out = _mm256_loadu_si256((const __m256i*)(out + 32));
  }
 }
 
@@ -5317,11 +5314,12 @@ static void build_dual16_sp63(const DataZNM* d, Dual16Sp63* db, double sc, doubl
  const __m256i v_inf = _mm256_set1_epi8((char)255);
  const __m256d vsc = _mm256_set1_pd(sc), vcap = _mm256_set1_pd(cap), vinv = _mm256_set1_pd(inv_delta_s);
  const __m256d v254 = _mm256_set1_pd(254.0), v255 = _mm256_set1_pd(255.0), vz = _mm256_setzero_pd();
+ const int unit_sc = (sc == 1.0);
 
  __m256i r0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
  __m256i r1 = v_inf;
  alignas(32) byte qmat[T][Q];
- U64 any_lose = 0;
+ int lose_tot = 0;
 
  for(int t = T - 1; t >= MEM; t--){
   uint32_t a_lo = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(r0, v_inf));
@@ -5329,22 +5327,33 @@ static void build_dual16_sp63(const DataZNM* d, Dual16Sp63* db, double sc, doubl
   U64 am = ((U64)a_hi << 32) | a_lo;
   db->A_mask[t] = am;
 
-  // Quantize ONLY active 8-state cache lines directly into qmat[t] (zero second read of double d->g!)
-  uint64_t* qblk = (uint64_t*)qmat[t];
+  // Assemble g0/g1 directly in YMM registers (zero store-to-load forwarding stall!)
   const double* gt = d->g[t];
-  for(int b = 0; b < 8; b++){
-   if((am >> (8*b)) & 0xFFULL) qblk[b] = quant8_f64_63(gt + 8*b, vsc, vcap, vinv, v254, v255, vz, deg);
-   else qblk[b] = ~0ULL;
-  }
-  __m256i g0 = _mm256_loadu_si256((const __m256i*)qmat[t]);
-  __m256i g1 = _mm256_loadu_si256((const __m256i*)(qmat[t] + 32));
+  uint64_t b0 = (am & 0x00000000000000FFULL) ? quant8_f64_63(gt +  0, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  uint64_t b1 = (am & 0x000000000000FF00ULL) ? quant8_f64_63(gt +  8, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  uint64_t b2 = (am & 0x0000000000FF0000ULL) ? quant8_f64_63(gt + 16, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  uint64_t b3 = (am & 0x00000000FF000000ULL) ? quant8_f64_63(gt + 24, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  uint64_t b4 = (am & 0x000000FF00000000ULL) ? quant8_f64_63(gt + 32, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  uint64_t b5 = (am & 0x0000FF0000000000ULL) ? quant8_f64_63(gt + 40, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  uint64_t b6 = (am & 0x00FF000000000000ULL) ? quant8_f64_63(gt + 48, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  uint64_t b7 = (am & 0xFF00000000000000ULL) ? quant8_f64_63(gt + 56, vsc, vcap, vinv, v254, v255, vz, deg, unit_sc) : ~0ULL;
+  __m256i g0 = _mm256_setr_epi64x((long long)b0, (long long)b1, (long long)b2, (long long)b3);
+  __m256i g1 = _mm256_setr_epi64x((long long)b4, (long long)b5, (long long)b6, (long long)b7);
+
   __m256i rl0 = _mm256_adds_epu8(r0, g0);
   __m256i rl1 = _mm256_adds_epu8(r1, g1);
-  uint32_t l_lo = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(rl0, v_inf));
-  uint32_t l_hi = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(rl1, v_inf));
+  __m256i dead0 = _mm256_cmpeq_epi8(rl0, v_inf);
+  __m256i dead1 = _mm256_cmpeq_epi8(rl1, v_inf);
+  // Mask out inactive losing edges to 255 so butterfly partner updates are 100% branchless!
+  uint32_t l_lo = ~(uint32_t)_mm256_movemask_epi8(dead0);
+  uint32_t l_hi = ~(uint32_t)_mm256_movemask_epi8(dead1);
   U64 lm = ((U64)l_hi << 32) | l_lo;
   db->L_mask[t] = lm;
-  any_lose |= lm;
+  if(lm){
+   _mm256_store_si256((__m256i*)qmat[t], _mm256_or_si256(g0, dead0));
+   _mm256_store_si256((__m256i*)(qmat[t] + 32), _mm256_or_si256(g1, dead1));
+   lose_tot = 1;
+  }
 
   __m256i m0 = _mm256_slli_epi16(_mm256_loadu_si256((const __m256i*)d->tr[t]), 7);
   __m256i m1 = _mm256_slli_epi16(_mm256_loadu_si256((const __m256i*)(d->tr[t] + 32)), 7);
@@ -5357,12 +5366,15 @@ static void build_dual16_sp63(const DataZNM* d, Dual16Sp63* db, double sc, doubl
  }
  for(int t = 0; t < MEM; t++){ db->A_mask[t] = ~0ULL; db->L_mask[t] = ~0ULL; }
 
- if(!any_lose){
+ if(!lose_tot){
   _mm256_storeu_si256((__m256i*)db->nu_root, v_inf);
-  for(int r = 0; r < S2_ROWS56; r++) db->row_off[r] = -1;
+  db->has_skips = 0;
   return;
  }
- int sk = admit_rows_63(db->A_mask, db->row_off, pool_cap, pool_mode);
+ int16_t row_off[S2_ROWS56];
+ int sk = admit_rows_63(db->A_mask, row_off, pool_cap, pool_mode);
+ db->has_skips = (byte)(sk > 0);
+#ifdef MEASURE
  if(st){
   st->calls++; if(sk > 0) st->skip_calls++;
   for(int t = MEM; t < T; t++){
@@ -5371,66 +5383,72 @@ static void build_dual16_sp63(const DataZNM* d, Dual16Sp63* db, double sc, doubl
    st->dense_sum += (t >= T - MEM) ? (1 << (T - 1 - t)) : Q;
   }
  }
+#else
+ (void)sk; (void)st;
+#endif
 
  alignas(32) __m256i bufA[Q], bufB[Q]; __m256i *cur = bufA, *nxt = bufB;
  const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
+ const __m256i v_one16 = _mm256_set1_epi16(1);
  for(int q = 0; q < Q; q++) cur[q] = v_inf;
+ byte* pool_base = db->pool;
+ _mm256_storeu_si256((__m256i*)pool_base, _mm256_setzero_si256());
+ _mm256_storeu_si256((__m256i*)(pool_base + 32), v_inf);
 
  for(int t = MEM; t < T; t++){
   U64 am = db->A_mask[t], lm = db->L_mask[t];
   const byte* trt = d->tr[t]; const tag* dtt = d->dt[t]; const byte* qrow = qmat[t];
   int do_store = (t >= FP_END56) && (((t - FP_END56) & 1) == 0);
-  int roff = do_store ? db->row_off[(t - FP_END56) >> 1] : -1;
+  int r_id = do_store ? ((t - FP_END56) >> 1) : -1;
+  int roff = do_store ? row_off[r_id] : -2;
 
   if(!lm){
-   if(am == ~0ULL){
-    for(int q = 0; q < Q; q++) nxt[q] = cur[trt[q]];
-    if(roff >= 0) for(int q = 0; q < Q; q++) _mm256_storeu_si256((__m256i*)db->pool[roff + q], nxt[q]);
-   }else if(roff >= 0){
-    int idx = roff; U64 m = am;
-    while(m){ int q = __builtin_ctzll(m); m &= m - 1; __m256i v = cur[trt[q]]; nxt[q] = v; _mm256_storeu_si256((__m256i*)db->pool[idx++], v); }
-   }else{
-    U64 m = am; while(m){ int q = __builtin_ctzll(m); m &= m - 1; nxt[q] = cur[trt[q]]; }
-   }
-  }else if(__builtin_popcountll(lm) > 12 && t < T - MEM){
-   for(int q = 0; q < Q/2; q++){
-    tag dt = dtt[q];
-    __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
-    int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
-    nxt[q]  = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
-    nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
-   }
-   if(roff >= 0){
-    if(am == ~0ULL){ for(int q = 0; q < Q; q++) _mm256_storeu_si256((__m256i*)db->pool[roff + q], nxt[q]); }
-    else{ int idx = roff; U64 sm = am; while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; _mm256_storeu_si256((__m256i*)db->pool[idx++], nxt[q]); } }
-   }
-  }else{
    if(am == ~0ULL){ for(int q = 0; q < Q; q++) nxt[q] = cur[trt[q]]; }
-   else{ U64 cm = am & ~lm; while(cm){ int q = __builtin_ctzll(cm); cm &= cm - 1; nxt[q] = cur[trt[q]]; } }
-   uint32_t lo = (uint32_t)lm, hi = (uint32_t)(lm >> 32);
-   uint32_t both = lo & hi, olo = lo & ~hi, ohi = hi & ~lo;
-   while(both){
-    int q = __builtin_ctz(both); both &= both - 1;
-    tag dt = dtt[q]; __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
-    int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
-    nxt[q]  = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
-    nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
+   else{ U64 m = am; while(m){ int q = __builtin_ctzll(m); m &= m - 1; nxt[q] = cur[trt[q]]; } }
+  }else{
+   uint32_t pairs = (uint32_t)lm | (uint32_t)(lm >> 32);
+   int pc_am = __builtin_popcountll(am), pc_p = __builtin_popcount(pairs);
+   if((pc_am > 16 ? (pc_p > 6) : (pc_p > 12)) && t < T - MEM){
+    for(int q = 0; q < Q/2; q++){
+     tag dt = dtt[q];
+     __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
+     int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
+     nxt[q]  = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
+     nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
+    }
+   }else{
+    if(pc_am > 16){ for(int q = 0; q < Q; q++) nxt[q] = cur[trt[q]]; }
+    else{ U64 cm = am & ~lm; while(cm){ int q = __builtin_ctzll(cm); cm &= cm - 1; nxt[q] = cur[trt[q]]; } }
+    while(pairs){
+     int q = __builtin_ctz(pairs); pairs &= pairs - 1;
+     tag dt = dtt[q]; __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
+     int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
+     nxt[q]  = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
+     nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
+    }
    }
-   while(olo){
-    int q = __builtin_ctz(olo); olo &= olo - 1;
-    tag dt = dtt[q]; __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
-    int p0 = trt[q];
-    nxt[q] = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
-   }
-   while(ohi){
-    int q = __builtin_ctz(ohi); ohi &= ohi - 1;
-    tag dt = dtt[q]; __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
-    int q1 = q + Q/2, p1 = trt[q1];
-    nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
-   }
+  }
+  if(do_store){
+   uint16_t* ridx = db->idx[r_id];
    if(roff >= 0){
-    if(am == ~0ULL){ for(int q = 0; q < Q; q++) _mm256_storeu_si256((__m256i*)db->pool[roff + q], nxt[q]); }
-    else{ int idx = roff; U64 sm = am; while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; _mm256_storeu_si256((__m256i*)db->pool[idx++], nxt[q]); } }
+    uint16_t slot_i = (uint16_t)(2 + roff);
+    if(am == ~0ULL){
+     for(int q = 0; q < Q; q++){ ridx[q] = slot_i; _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(slot_i++)*32), nxt[q]); }
+    }else{
+     _mm256_storeu_si256((__m256i*)(ridx +  0), v_one16);
+     _mm256_storeu_si256((__m256i*)(ridx + 16), v_one16);
+     _mm256_storeu_si256((__m256i*)(ridx + 32), v_one16);
+     _mm256_storeu_si256((__m256i*)(ridx + 48), v_one16);
+     U64 sm = am;
+     while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; ridx[q] = slot_i; _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(slot_i++)*32), nxt[q]); }
+    }
+   }else{
+    _mm256_storeu_si256((__m256i*)(ridx +  0), v_one16);
+    _mm256_storeu_si256((__m256i*)(ridx + 16), v_one16);
+    _mm256_storeu_si256((__m256i*)(ridx + 32), v_one16);
+    _mm256_storeu_si256((__m256i*)(ridx + 48), v_one16);
+    U64 sm = am;
+    while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; ridx[q] = 0; }
    }
   }
   if(t == T - 1) _mm256_storeu_si256((__m256i*)db->nu_root, nxt[0]);
@@ -5438,25 +5456,34 @@ static void build_dual16_sp63(const DataZNM* d, Dual16Sp63* db, double sc, doubl
  }
 }
 
-static void build_fxp_sp_core63(const DataFXP56* d, int16_t cap, int pool_cap, int pool_mode, int use_nib,
-                                U64* A_mask, U64* L_mask, int16_t* row_off, byte* nu_root, byte* pool_base, SpStats63* st){
+static byte build_fxp_sp_core63(const DataFXP56* d, int16_t cap, int pool_cap, int pool_mode, int use_nib,
+                                U64* A_mask, U64* L_mask, uint16_t (*idx_tbl)[Q], byte* nu_root, byte* pool_base, SpStats63* st){
  init_qpt56();
- uint32_t inv_q = (cap > 0) ? ((254u << 16) / (uint32_t)cap) : 0u;
+ int q_sh = (cap > 0 && cap < 255) ? (8 - (31 - __builtin_clz((unsigned)cap))) : 0;
+ uint16_t inv16 = (cap > 0) ? (uint16_t)((254u << 16) / ((uint32_t)cap << q_sh)) : 0u;
+ const __m256i vinv_q = _mm256_set1_epi16((short)inv16);
  const __m256i v_inf = _mm256_set1_epi8((char)255);
  __m256i r0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
  __m256i r1 = v_inf;
- U64 any_lose = 0;
+ alignas(32) byte qmat[T][Q];
+ int lose_tot = 0;
 
  for(int t = T - 1; t >= MEM; t--){
   uint32_t a_lo = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(r0, v_inf));
   uint32_t a_hi = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(r1, v_inf));
   A_mask[t] = ((U64)a_hi << 32) | a_lo;
-  __m256i g0, g1; quant64_fxp_63(d->g[t], cap, inv_q, &g0, &g1);
+  __m256i g0, g1; quant64_fxp_63(d->g[t], cap, q_sh, vinv_q, &g0, &g1);
   __m256i rl0 = _mm256_adds_epu8(r0, g0), rl1 = _mm256_adds_epu8(r1, g1);
-  uint32_t l_lo = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(rl0, v_inf));
-  uint32_t l_hi = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(rl1, v_inf));
+  __m256i dead0 = _mm256_cmpeq_epi8(rl0, v_inf), dead1 = _mm256_cmpeq_epi8(rl1, v_inf);
+  uint32_t l_lo = ~(uint32_t)_mm256_movemask_epi8(dead0);
+  uint32_t l_hi = ~(uint32_t)_mm256_movemask_epi8(dead1);
   U64 lm = ((U64)l_hi << 32) | l_lo;
-  L_mask[t] = lm; any_lose |= lm;
+  L_mask[t] = lm;
+  if(lm){
+   _mm256_store_si256((__m256i*)qmat[t], _mm256_or_si256(g0, dead0));
+   _mm256_store_si256((__m256i*)(qmat[t] + 32), _mm256_or_si256(g1, dead1));
+   lose_tot = 1;
+  }
   __m256i m0 = _mm256_slli_epi16(_mm256_loadu_si256((const __m256i*)d->tr[t]), 7);
   __m256i m1 = _mm256_slli_epi16(_mm256_loadu_si256((const __m256i*)(d->tr[t] + 32)), 7);
   __m256i e0 = _mm256_blendv_epi8(r0, rl0, m0), o0 = _mm256_blendv_epi8(rl0, r0, m0);
@@ -5467,12 +5494,13 @@ static void build_fxp_sp_core63(const DataFXP56* d, int16_t cap, int pool_cap, i
   r1 = _mm256_permute2x128_si256(lo_u, hi_u, 0x31);
  }
  for(int t = 0; t < MEM; t++){ A_mask[t] = ~0ULL; L_mask[t] = ~0ULL; }
- if(!any_lose){
+ if(!lose_tot){
   _mm256_storeu_si256((__m256i*)nu_root, v_inf);
-  for(int r = 0; r < S2_ROWS56; r++) row_off[r] = -1;
-  return;
+  return 0;
  }
+ int16_t row_off[S2_ROWS56];
  int sk = admit_rows_63(A_mask, row_off, pool_cap, pool_mode);
+#ifdef MEASURE
  if(st){
   st->calls++; if(sk > 0) st->skip_calls++;
   for(int t = MEM; t < T; t++){
@@ -5481,307 +5509,254 @@ static void build_fxp_sp_core63(const DataFXP56* d, int16_t cap, int pool_cap, i
    st->dense_sum += (t >= T - MEM) ? (1 << (T - 1 - t)) : Q;
   }
  }
+#else
+ (void)sk; (void)st;
+#endif
 
  alignas(32) __m256i bufA[Q], bufB[Q]; __m256i *cur = bufA, *nxt = bufB;
  const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
+ const __m256i v_one16 = _mm256_set1_epi16(1);
  for(int q = 0; q < Q; q++) cur[q] = v_inf;
+ if(!use_nib){
+  _mm256_storeu_si256((__m256i*)pool_base, _mm256_setzero_si256());
+  _mm256_storeu_si256((__m256i*)(pool_base + 32), v_inf);
+ }else{
+  _mm_storeu_si128((__m128i*)pool_base, _mm_setzero_si128());
+  _mm_storeu_si128((__m128i*)(pool_base + 16), _mm_set1_epi8((char)255));
+ }
 
  for(int t = MEM; t < T; t++){
   U64 am = A_mask[t], lm = L_mask[t];
-  const byte* trt = d->tr[t]; const tag* dtt = d->dt[t]; const int16_t* gt = d->g[t];
+  const byte* trt = d->tr[t]; const tag* dtt = d->dt[t]; const byte* qrow = qmat[t];
   int do_store = (t >= FP_END56) && (((t - FP_END56) & 1) == 0);
-  int roff = do_store ? row_off[(t - FP_END56) >> 1] : -1;
+  int r_id = do_store ? ((t - FP_END56) >> 1) : -1;
+  int roff = do_store ? row_off[r_id] : -2;
 
   if(!lm){
-   if(am == ~0ULL){
-    for(int q = 0; q < Q; q++) nxt[q] = cur[trt[q]];
-    if(roff >= 0){
-     if(!use_nib) for(int q = 0; q < Q; q++) _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(roff+q)*32), nxt[q]);
-     else for(int q = 0; q < Q; q++) _mm_storeu_si128((__m128i*)(pool_base + (size_t)(roff+q)*16), pack_nib17_61(nxt[q]));
-    }
-   }else if(roff >= 0){
-    int idx = roff; U64 m = am;
-    if(!use_nib) while(m){ int q = __builtin_ctzll(m); m &= m - 1; __m256i v = cur[trt[q]]; nxt[q] = v; _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(idx++)*32), v); }
-    else while(m){ int q = __builtin_ctzll(m); m &= m - 1; __m256i v = cur[trt[q]]; nxt[q] = v; _mm_storeu_si128((__m128i*)(pool_base + (size_t)(idx++)*16), pack_nib17_61(v)); }
-   }else{
-    U64 m = am; while(m){ int q = __builtin_ctzll(m); m &= m - 1; nxt[q] = cur[trt[q]]; }
-   }
-  }else if(__builtin_popcountll(lm) > 12 && t < T - MEM){
-   alignas(32) byte qrow[Q]; __m256i g0, g1; quant64_fxp_63(gt, cap, inv_q, &g0, &g1);
-   _mm256_storeu_si256((__m256i*)qrow, g0); _mm256_storeu_si256((__m256i*)(qrow + 32), g1);
-   for(int q = 0; q < Q/2; q++){
-    tag dt = dtt[q];
-    __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
-    int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
-    nxt[q]  = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
-    nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
-   }
-   if(roff >= 0){
-    if(am == ~0ULL){
-     if(!use_nib) for(int q = 0; q < Q; q++) _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(roff+q)*32), nxt[q]);
-     else for(int q = 0; q < Q; q++) _mm_storeu_si128((__m128i*)(pool_base + (size_t)(roff+q)*16), pack_nib17_61(nxt[q]));
-    }else{
-     int idx = roff; U64 sm = am;
-     if(!use_nib) while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(idx++)*32), nxt[q]); }
-     else while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; _mm_storeu_si128((__m128i*)(pool_base + (size_t)(idx++)*16), pack_nib17_61(nxt[q])); }
-    }
-   }
-  }else{
    if(am == ~0ULL){ for(int q = 0; q < Q; q++) nxt[q] = cur[trt[q]]; }
-   else{ U64 cm = am & ~lm; while(cm){ int q = __builtin_ctzll(cm); cm &= cm - 1; nxt[q] = cur[trt[q]]; } }
-   U64 m2 = lm;
-   while(m2){
-    int q = __builtin_ctzll(m2); m2 &= m2 - 1;
-    byte gq = (cap > 0) ? (byte)(((uint32_t)gt[q] * inv_q) >> 16) : 0;
-    tag dt = dtt[q & (Q/2 - 1)];
-    __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
-    int p0 = trt[q];
-    nxt[q] = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)gq)));
-   }
-   if(roff >= 0){
-    if(am == ~0ULL){
-     if(!use_nib) for(int q = 0; q < Q; q++) _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(roff+q)*32), nxt[q]);
-     else for(int q = 0; q < Q; q++) _mm_storeu_si128((__m128i*)(pool_base + (size_t)(roff+q)*16), pack_nib17_61(nxt[q]));
-    }else{
-     int idx = roff; U64 sm = am;
-     if(!use_nib) while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(idx++)*32), nxt[q]); }
-     else while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; _mm_storeu_si128((__m128i*)(pool_base + (size_t)(idx++)*16), pack_nib17_61(nxt[q])); }
+   else{ U64 m = am; while(m){ int q = __builtin_ctzll(m); m &= m - 1; nxt[q] = cur[trt[q]]; } }
+  }else{
+   uint32_t pairs = (uint32_t)lm | (uint32_t)(lm >> 32);
+   int pc_am = __builtin_popcountll(am), pc_p = __builtin_popcount(pairs);
+   if((pc_am > 16 ? (pc_p > 6) : (pc_p > 12)) && t < T - MEM){
+    for(int q = 0; q < Q/2; q++){
+     tag dt = dtt[q];
+     __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
+     int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
+     nxt[q]  = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
+     nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
     }
+   }else{
+    if(pc_am > 16){ for(int q = 0; q < Q; q++) nxt[q] = cur[trt[q]]; }
+    else{ U64 cm = am & ~lm; while(cm){ int q = __builtin_ctzll(cm); cm &= cm - 1; nxt[q] = cur[trt[q]]; } }
+    while(pairs){
+     int q = __builtin_ctz(pairs); pairs &= pairs - 1;
+     tag dt = dtt[q]; __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
+     int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
+     nxt[q]  = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), sh), _mm256_set1_epi8((char)qrow[q])));
+     nxt[q1] = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
+    }
+   }
+  }
+  if(do_store){
+   uint16_t* ridx = idx_tbl[r_id];
+   if(roff >= 0){
+    uint16_t slot_i = (uint16_t)(2 + roff);
+    if(!use_nib){
+     if(am == ~0ULL){ for(int q = 0; q < Q; q++){ ridx[q] = slot_i; _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(slot_i++)*32), nxt[q]); } }
+     else{
+      _mm256_storeu_si256((__m256i*)(ridx +  0), v_one16); _mm256_storeu_si256((__m256i*)(ridx + 16), v_one16);
+      _mm256_storeu_si256((__m256i*)(ridx + 32), v_one16); _mm256_storeu_si256((__m256i*)(ridx + 48), v_one16);
+      U64 sm = am; while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; ridx[q] = slot_i; _mm256_storeu_si256((__m256i*)(pool_base + (size_t)(slot_i++)*32), nxt[q]); }
+     }
+    }else{
+     if(am == ~0ULL){ for(int q = 0; q < Q; q++){ ridx[q] = slot_i; _mm_storeu_si128((__m128i*)(pool_base + (size_t)(slot_i++)*16), pack_nib17_61(nxt[q])); } }
+     else{
+      _mm256_storeu_si256((__m256i*)(ridx +  0), v_one16); _mm256_storeu_si256((__m256i*)(ridx + 16), v_one16);
+      _mm256_storeu_si256((__m256i*)(ridx + 32), v_one16); _mm256_storeu_si256((__m256i*)(ridx + 48), v_one16);
+      U64 sm = am; while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; ridx[q] = slot_i; _mm_storeu_si128((__m128i*)(pool_base + (size_t)(slot_i++)*16), pack_nib17_61(nxt[q])); }
+     }
+    }
+   }else{
+    _mm256_storeu_si256((__m256i*)(ridx +  0), v_one16); _mm256_storeu_si256((__m256i*)(ridx + 16), v_one16);
+    _mm256_storeu_si256((__m256i*)(ridx + 32), v_one16); _mm256_storeu_si256((__m256i*)(ridx + 48), v_one16);
+    U64 sm = am; while(sm){ int q = __builtin_ctzll(sm); sm &= sm - 1; ridx[q] = 0; }
    }
   }
   if(t == T - 1) _mm256_storeu_si256((__m256i*)nu_root, nxt[0]);
   __m256i* tmp = cur; cur = nxt; nxt = tmp;
  }
+ return (byte)(sk > 0);
 }
 
+// Branchless sentinel-encoded QPT lookups (ZERO popcnt, ZERO A_mask/roff branches on t >= FP_END56!)
 static inline double lb_dual_sp63(const DataZNM* d, const Dual16Sp63* db, double isc, int t, int q, tag b){
- if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return INFINITY;
- double lb = E5M3_LUT[d->mu[t][q]] * isc;
  if(t >= FP_END56){
   int off = t - FP_END56, row = off >> 1;
+  double lb = E5M3_LUT[d->mu[t][q]] * isc;
   if(!(off & 1)){
-   int roff = db->row_off[row];
-   if(roff >= 0){
-    int idx = roff + __builtin_popcountll(db->A_mask[t] & ((1ULL << q) - 1ULL));
-    const byte* r = db->pool[idx]; byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte m = a > e ? a : e;
-    if(m == 255) return INFINITY;
-    double lbq = m * db->delta_lo; if(lbq > lb) lb = lbq;
-   }
-  }else if(off > 0){
-   int p = d->tr[t][q], roff = db->row_off[row]; U64 am_prev = db->A_mask[t - 1];
-   double lbs;
-   if(!((am_prev >> p) & 1ULL)) lbs = INFINITY;
-   else if(roff >= 0){
-    int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p) - 1ULL));
-    const byte* rs = db->pool[idx]; byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte ms = a > e ? a : e;
-    lbs = (ms == 255) ? INFINITY : (ms * db->delta_lo);
-   }else lbs = 0.0;
-   double lbl;
-   if(!((db->L_mask[t] >> q) & 1ULL)) lbl = INFINITY;
-   else{
-    double g = d->g[t][q]; tag nb = b ^ DTZ(d, t, q);
-    if(!nb) lbl = g;
-    else{
-     int p1 = p ^ 1;
-     if(!((am_prev >> p1) & 1ULL)) lbl = INFINITY;
-     else if(roff >= 0){
-      int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p1) - 1ULL));
-      const byte* rl = db->pool[idx]; byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte ml = al > el ? al : el;
-      lbl = (ml == 255) ? INFINITY : (g + ml * db->delta_lo);
-     }else lbl = g;
-    }
-   }
-   double lbq = lbs < lbl ? lbs : lbl;
-   if(!isfinite(lbq)) return INFINITY;
-   if(lbq > lb) lb = lbq;
+   const byte* r = db->pool + (size_t)db->idx[row][q] * 32;
+   byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte m = a > e ? a : e;
+   if(m == 255) return INFINITY;
+   double lbq = m * db->delta_lo; return lbq > lb ? lbq : lb;
   }
+  int p = d->tr[t][q];
+  const byte* rs = db->pool + (size_t)db->idx[row][p] * 32;
+  byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte ms = a > e ? a : e;
+  double lbs = (ms == 255) ? INFINITY : (ms * db->delta_lo);
+  double lbl = INFINITY;
+  if((db->L_mask[t] >> q) & 1ULL){
+   double g = d->g[t][q]; tag nb = b ^ DTZ(d, t, q);
+   if(!nb) lbl = g;
+   else{
+    const byte* rl = db->pool + (size_t)db->idx[row][p ^ 1] * 32;
+    byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte ml = al > el ? al : el;
+    lbl = (ml == 255) ? INFINITY : (g + ml * db->delta_lo);
+   }
+  }
+  double lbq = lbs < lbl ? lbs : lbl;
+  if(!isfinite(lbq)) return INFINITY;
+  return lbq > lb ? lbq : lb;
  }
- return lb;
+ if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return INFINITY;
+ return E5M3_LUT[d->mu[t][q]] * isc;
 }
 
 static inline int pruned_dual_sp63(const DataZNM* d, const Dual16Sp63* db, double sc, int t, int q, double c, double eff, tag b){
- if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return 1;
  if(c * sc + E5M3_LUT[d->mu[t][q]] > eff * sc) return 1;
  if(t >= FP_END56){
   int off = t - FP_END56, row = off >> 1;
   if(!(off & 1)){
-   int roff = db->row_off[row];
-   if(roff >= 0){
-    int idx = roff + __builtin_popcountll(db->A_mask[t] & ((1ULL << q) - 1ULL));
-    const byte* r = db->pool[idx]; byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte lb = a > e ? a : e;
-    if(lb == 255 || c + lb * db->delta_lo > eff) return 1;
-   }
-  }else if(off > 0){
-   int p = d->tr[t][q], roff = db->row_off[row]; U64 am_prev = db->A_mask[t - 1];
-   if((am_prev >> p) & 1ULL){
-    if(roff < 0) return 0;
-    int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p) - 1ULL));
-    const byte* rs = db->pool[idx]; byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte lbs = a > e ? a : e;
-    if(lbs < 255 && c + lbs * db->delta_lo <= eff) return 0;
-   }
+   const byte* r = db->pool + (size_t)db->idx[row][q] * 32;
+   byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte lb = a > e ? a : e;
+   if(lb == 255 || c + lb * db->delta_lo > eff) return 1;
+  }else{
+   int p = d->tr[t][q];
+   const byte* rs = db->pool + (size_t)db->idx[row][p] * 32;
+   byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte lbs = a > e ? a : e;
+   if(lbs < 255 && c + lbs * db->delta_lo <= eff) return 0;
    if(!((db->L_mask[t] >> q) & 1ULL)) return 1;
    double w = c + d->g[t][q]; if(w > eff) return 1;
    tag nb = b ^ DTZ(d, t, q); if(!nb) return 0;
-   int p1 = p ^ 1; if(!((am_prev >> p1) & 1ULL)) return 1;
-   if(roff < 0) return 0;
-   int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p1) - 1ULL));
-   const byte* rl = db->pool[idx]; byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte lbl = al > el ? al : el;
+   const byte* rl = db->pool + (size_t)db->idx[row][p ^ 1] * 32;
+   byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte lbl = al > el ? al : el;
    if(lbl == 255 || w + lbl * db->delta_lo > eff) return 1;
   }
+  return 0;
  }
- return 0;
+ return (t >= MEM && !((db->A_mask[t] >> q) & 1ULL));
 }
 
 static inline int lb_fxp_sp63(const DataFXP56* d, const Dual16FxpSp63* db, int sh1, int t, int q, tag b){
- if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return INF16;
- int lb = ((int)d->mu[t][q]) << sh1;
  if(t >= FP_END56){
   int off = t - FP_END56, row = off >> 1;
+  int lb = ((int)d->mu[t][q]) << sh1;
   if(!(off & 1)){
-   int roff = db->row_off[row];
-   if(roff >= 0){
-    int idx = roff + __builtin_popcountll(db->A_mask[t] & ((1ULL << q) - 1ULL));
-    const byte* r = db->pool[idx]; byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte m = a > e ? a : e;
-    if(m == 255) return INF16;
-    int lbq = (int)(((uint32_t)m * db->mult_lo) >> 16); if(lbq > lb) lb = lbq;
-   }
-  }else if(off > 0){
-   int p = d->tr[t][q], roff = db->row_off[row]; U64 am_prev = db->A_mask[t - 1];
-   int lbs;
-   if(!((am_prev >> p) & 1ULL)) lbs = INF16;
-   else if(roff >= 0){
-    int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p) - 1ULL));
-    const byte* rs = db->pool[idx]; byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte ms = a > e ? a : e;
-    lbs = (ms == 255) ? INF16 : (int)(((uint32_t)ms * db->mult_lo) >> 16);
-   }else lbs = 0;
-   int lbl;
-   if(!((db->L_mask[t] >> q) & 1ULL)) lbl = INF16;
-   else{
-    int g = d->g[t][q]; tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
-    if(!nb) lbl = g;
-    else{
-     int p1 = p ^ 1;
-     if(!((am_prev >> p1) & 1ULL)) lbl = INF16;
-     else if(roff >= 0){
-      int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p1) - 1ULL));
-      const byte* rl = db->pool[idx]; byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte ml = al > el ? al : el;
-      lbl = (ml == 255) ? INF16 : (g + (int)(((uint32_t)ml * db->mult_lo) >> 16));
-     }else lbl = g;
-    }
-   }
-   int lbq = lbs < lbl ? lbs : lbl; if(lbq >= INF16) return INF16; if(lbq > lb) lb = lbq;
+   const byte* r = db->pool + (size_t)db->idx[row][q] * 32;
+   byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte m = a > e ? a : e;
+   if(m == 255) return INF16;
+   int lbq = (int)(((uint32_t)m * db->mult_lo) >> 16); return lbq > lb ? lbq : lb;
   }
+  int p = d->tr[t][q];
+  const byte* rs = db->pool + (size_t)db->idx[row][p] * 32;
+  byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte ms = a > e ? a : e;
+  int lbs = (ms == 255) ? INF16 : (int)(((uint32_t)ms * db->mult_lo) >> 16);
+  int lbl = INF16;
+  if((db->L_mask[t] >> q) & 1ULL){
+   int g = d->g[t][q]; tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb) lbl = g;
+   else{
+    const byte* rl = db->pool + (size_t)db->idx[row][p ^ 1] * 32;
+    byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte ml = al > el ? al : el;
+    lbl = (ml == 255) ? INF16 : (g + (int)(((uint32_t)ml * db->mult_lo) >> 16));
+   }
+  }
+  int lbq = lbs < lbl ? lbs : lbl; if(lbq >= INF16) return INF16;
+  return lbq > lb ? lbq : lb;
  }
- return lb;
+ if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return INF16;
+ return ((int)d->mu[t][q]) << sh1;
 }
 
 static inline int pruned_fxp_sp63(const DataFXP56* d, const Dual16FxpSp63* db, int sh1, int t, int q, int16_t c, int16_t eff, tag b){
- if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return 1;
  if(c + (((int)d->mu[t][q]) << sh1) > eff) return 1;
  if(t >= FP_END56){
   int off = t - FP_END56, row = off >> 1;
   if(!(off & 1)){
-   int roff = db->row_off[row];
-   if(roff >= 0){
-    int idx = roff + __builtin_popcountll(db->A_mask[t] & ((1ULL << q) - 1ULL));
-    const byte* r = db->pool[idx]; byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte m = a > e ? a : e;
-    if(m == 255 || c + (int)(((uint32_t)m * db->mult_lo) >> 16) > eff) return 1;
-   }
-  }else if(off > 0){
-   int p = d->tr[t][q], roff = db->row_off[row]; U64 am_prev = db->A_mask[t - 1];
-   if((am_prev >> p) & 1ULL){
-    if(roff < 0) return 0;
-    int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p) - 1ULL));
-    const byte* rs = db->pool[idx]; byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte ms = a > e ? a : e;
-    if(ms < 255 && c + (int)(((uint32_t)ms * db->mult_lo) >> 16) <= eff) return 0;
-   }
+   const byte* r = db->pool + (size_t)db->idx[row][q] * 32;
+   byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)]; byte m = a > e ? a : e;
+   if(m == 255 || c + (int)(((uint32_t)m * db->mult_lo) >> 16) > eff) return 1;
+  }else{
+   int p = d->tr[t][q];
+   const byte* rs = db->pool + (size_t)db->idx[row][p] * 32;
+   byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)]; byte ms = a > e ? a : e;
+   if(ms < 255 && c + (int)(((uint32_t)ms * db->mult_lo) >> 16) <= eff) return 0;
    if(!((db->L_mask[t] >> q) & 1ULL)) return 1;
    int w = c + d->g[t][q]; if(w > eff) return 1;
    tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; if(!nb) return 0;
-   int p1 = p ^ 1; if(!((am_prev >> p1) & 1ULL)) return 1;
-   if(roff < 0) return 0;
-   int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p1) - 1ULL));
-   const byte* rl = db->pool[idx]; byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte ml = al > el ? al : el;
+   const byte* rl = db->pool + (size_t)db->idx[row][p ^ 1] * 32;
+   byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)]; byte ml = al > el ? al : el;
    if(ml == 255 || w + (int)(((uint32_t)ml * db->mult_lo) >> 16) > eff) return 1;
   }
+  return 0;
  }
- return 0;
+ return (t >= MEM && !((db->A_mask[t] >> q) & 1ULL));
 }
 
 static inline int lb_fxp_sp_nib63(const DataFXP56* d, const Dual16FxpSpNib63* db, int sh1, int t, int q, tag b){
- if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return INF16;
- int lb = ((int)d->mu[t][q]) << sh1;
  if(t >= FP_END56){
   int off = t - FP_END56, row = off >> 1;
+  int lb = ((int)d->mu[t][q]) << sh1;
   if(!(off & 1)){
-   int roff = db->row_off[row];
-   if(roff >= 0){
-    int idx = roff + __builtin_popcountll(db->A_mask[t] & ((1ULL << q) - 1ULL));
-    const byte* r = db->pool[idx]; byte a = r[b & 15] & 15, e = r[(b >> 4) & 15] >> 4; byte m = a > e ? a : e;
-    if(m == 15) return INF16;
-    int lbq = (int)(((uint32_t)m * db->mult_nib) >> 16); if(lbq > lb) lb = lbq;
-   }
-  }else if(off > 0){
-   int p = d->tr[t][q], roff = db->row_off[row]; U64 am_prev = db->A_mask[t - 1];
-   int lbs;
-   if(!((am_prev >> p) & 1ULL)) lbs = INF16;
-   else if(roff >= 0){
-    int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p) - 1ULL));
-    const byte* rs = db->pool[idx]; byte a = rs[b & 15] & 15, e = rs[(b >> 4) & 15] >> 4; byte ms = a > e ? a : e;
-    lbs = (ms == 15) ? INF16 : (int)(((uint32_t)ms * db->mult_nib) >> 16);
-   }else lbs = 0;
-   int lbl;
-   if(!((db->L_mask[t] >> q) & 1ULL)) lbl = INF16;
-   else{
-    int g = d->g[t][q]; tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
-    if(!nb) lbl = g;
-    else{
-     int p1 = p ^ 1;
-     if(!((am_prev >> p1) & 1ULL)) lbl = INF16;
-     else if(roff >= 0){
-      int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p1) - 1ULL));
-      const byte* rl = db->pool[idx]; byte al = rl[nb & 15] & 15, el = rl[(nb >> 4) & 15] >> 4; byte ml = al > el ? al : el;
-      lbl = (ml == 15) ? INF16 : (g + (int)(((uint32_t)ml * db->mult_nib) >> 16));
-     }else lbl = g;
-    }
-   }
-   int lbq = lbs < lbl ? lbs : lbl; if(lbq >= INF16) return INF16; if(lbq > lb) lb = lbq;
+   const byte* r = db->pool + (size_t)db->idx[row][q] * 16;
+   byte a = r[b & 15] & 15, e = r[(b >> 4) & 15] >> 4; byte m = a > e ? a : e;
+   if(m == 15) return INF16;
+   int lbq = (int)(((uint32_t)m * db->mult_nib) >> 16); return lbq > lb ? lbq : lb;
   }
+  int p = d->tr[t][q];
+  const byte* rs = db->pool + (size_t)db->idx[row][p] * 16;
+  byte a = rs[b & 15] & 15, e = rs[(b >> 4) & 15] >> 4; byte ms = a > e ? a : e;
+  int lbs = (ms == 15) ? INF16 : (int)(((uint32_t)ms * db->mult_nib) >> 16);
+  int lbl = INF16;
+  if((db->L_mask[t] >> q) & 1ULL){
+   int g = d->g[t][q]; tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb) lbl = g;
+   else{
+    const byte* rl = db->pool + (size_t)db->idx[row][p ^ 1] * 16;
+    byte al = rl[nb & 15] & 15, el = rl[(nb >> 4) & 15] >> 4; byte ml = al > el ? al : el;
+    lbl = (ml == 15) ? INF16 : (g + (int)(((uint32_t)ml * db->mult_nib) >> 16));
+   }
+  }
+  int lbq = lbs < lbl ? lbs : lbl; if(lbq >= INF16) return INF16;
+  return lbq > lb ? lbq : lb;
  }
- return lb;
+ if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return INF16;
+ return ((int)d->mu[t][q]) << sh1;
 }
 
 static inline int pruned_fxp_sp_nib63(const DataFXP56* d, const Dual16FxpSpNib63* db, int sh1, int t, int q, int16_t c, int16_t eff, tag b){
- if(t >= MEM && !((db->A_mask[t] >> q) & 1ULL)) return 1;
  if(c + (((int)d->mu[t][q]) << sh1) > eff) return 1;
  if(t >= FP_END56){
   int off = t - FP_END56, row = off >> 1;
   if(!(off & 1)){
-   int roff = db->row_off[row];
-   if(roff >= 0){
-    int idx = roff + __builtin_popcountll(db->A_mask[t] & ((1ULL << q) - 1ULL));
-    const byte* r = db->pool[idx]; byte a = r[b & 15] & 15, e = r[(b >> 4) & 15] >> 4; byte m = a > e ? a : e;
-    if(m == 15 || c + (int)(((uint32_t)m * db->mult_nib) >> 16) > eff) return 1;
-   }
-  }else if(off > 0){
-   int p = d->tr[t][q], roff = db->row_off[row]; U64 am_prev = db->A_mask[t - 1];
-   if((am_prev >> p) & 1ULL){
-    if(roff < 0) return 0;
-    int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p) - 1ULL));
-    const byte* rs = db->pool[idx]; byte a = rs[b & 15] & 15, e = rs[(b >> 4) & 15] >> 4; byte ms = a > e ? a : e;
-    if(ms < 15 && c + (int)(((uint32_t)ms * db->mult_nib) >> 16) <= eff) return 0;
-   }
+   const byte* r = db->pool + (size_t)db->idx[row][q] * 16;
+   byte a = r[b & 15] & 15, e = r[(b >> 4) & 15] >> 4; byte m = a > e ? a : e;
+   if(m == 15 || c + (int)(((uint32_t)m * db->mult_nib) >> 16) > eff) return 1;
+  }else{
+   int p = d->tr[t][q];
+   const byte* rs = db->pool + (size_t)db->idx[row][p] * 16;
+   byte a = rs[b & 15] & 15, e = rs[(b >> 4) & 15] >> 4; byte ms = a > e ? a : e;
+   if(ms < 15 && c + (int)(((uint32_t)ms * db->mult_nib) >> 16) <= eff) return 0;
    if(!((db->L_mask[t] >> q) & 1ULL)) return 1;
    int w = c + d->g[t][q]; if(w > eff) return 1;
    tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; if(!nb) return 0;
-   int p1 = p ^ 1; if(!((am_prev >> p1) & 1ULL)) return 1;
-   if(roff < 0) return 0;
-   int idx = roff + __builtin_popcountll(am_prev & ((1ULL << p1) - 1ULL));
-   const byte* rl = db->pool[idx]; byte al = rl[nb & 15] & 15, el = rl[(nb >> 4) & 15] >> 4; byte ml = al > el ? al : el;
+   const byte* rl = db->pool + (size_t)db->idx[row][p ^ 1] * 16;
+   byte al = rl[nb & 15] & 15, el = rl[(nb >> 4) & 15] >> 4; byte ml = al > el ? al : el;
    if(ml == 15 || w + (int)(((uint32_t)ml * db->mult_nib) >> 16) > eff) return 1;
   }
+  return 0;
  }
- return 0;
+ return (t >= MEM && !((db->A_mask[t] >> q) & 1ULL));
 }
 
 __attribute__((noinline)) static void run_astar_fp_sp63(const double* z, const tag* h, int rank, int pool_cap, int pool_mode, SpStats63* st, byte* u, double* cost){
@@ -5792,7 +5767,9 @@ __attribute__((noinline)) static void run_astar_fp_sp63(const double* z, const t
  double cap = select_rank(d.m, rank);
  double sc, isc; compute_anchor(z, &sc, &isc);
  build_mu_fp8(&d, sc);
- Dual16Sp63 db; build_dual16_sp63(&d, &db, sc, isc, cap, pool_cap, pool_mode, st);
+ alignas(32) byte pool_buf[(SP_POOL63_F64 + 2) * 32];
+ Dual16Sp63 db; db.pool = pool_buf;
+ build_dual16_sp63(&d, &db, sc, isc, cap, pool_cap, pool_mode, st);
  byte a0 = db.nu_root[d.syn & 15], e0 = db.nu_root[16 + ((d.syn >> 4) & 15)];
  if((a0 > e0 ? a0 : e0) == 255) return;
  int cap_h = 64, nh = 0, cap_n = 64, nn = 0;
@@ -5823,23 +5800,42 @@ __attribute__((noinline)) static void run_astar_fp_sp63(const double* z, const t
    }
    continue;
   }
-  while(t >= end){
-   if(pruned_dual_sp63(&d, &db, sc, t, q, c, cap, b)) goto next_pop63;
-   if((db.L_mask[t] >> q) & 1ULL){
-    INC_EDGE(); double w = c + d.g[t][q];
-    if(w <= cap){
-     tag nb = b ^ DTZ(&d, t, q); int ql = d.tr[t][q]^1; double lb = 0.0;
-     if(nb){ if(t == 0) goto step_q63; lb = lb_dual_sp63(&d, &db, isc, t-1, ql, nb); if(!isfinite(lb) || w + lb > cap) goto step_q63; }
-     if(nn >= cap_n){ cap_n *= 2; nodes = (AItemQ56*)realloc(nodes, cap_n * sizeof(AItemQ56)); track_heap56(cap_h * sizeof(int) + cap_n * sizeof(AItemQ56)); }
-     if(nh >= cap_h){ cap_h *= 2; heap = (int*)realloc(heap, cap_h * sizeof(int)); track_heap56(cap_h * sizeof(int) + cap_n * sizeof(AItemQ56)); }
-     nodes[nn] = (AItemQ56){w + lb, w, cur, t-1, (byte)ql, nb}; int p = nh++; heap[p] = nn++;
-     while(p > 0){ int pr = (p-1)>>1; if(nodes[heap[pr]].f <= nodes[heap[p]].f) break; int tmp = heap[pr]; heap[pr] = heap[p]; heap[p] = tmp; p = pr; }
+  if(!db.has_skips){
+   while(t >= end){
+    if((db.L_mask[t] >> q) & 1ULL){
+     if(pruned_dual_sp63(&d, &db, sc, t, q, c, cap, b)) goto next_pop63;
+     INC_EDGE(); double w = c + d.g[t][q];
+     if(w <= cap){
+      tag nb = b ^ DTZ(&d, t, q); int ql = d.tr[t][q]^1; double lb = 0.0;
+      if(nb){ if(t == 0) goto step_q63_sp; lb = lb_dual_sp63(&d, &db, isc, t-1, ql, nb); if(!isfinite(lb) || w + lb > cap) goto step_q63_sp; }
+      if(nn >= cap_n){ cap_n *= 2; nodes = (AItemQ56*)realloc(nodes, cap_n * sizeof(AItemQ56)); track_heap56(cap_h * sizeof(int) + cap_n * sizeof(AItemQ56)); }
+      if(nh >= cap_h){ cap_h *= 2; heap = (int*)realloc(heap, cap_h * sizeof(int)); track_heap56(cap_h * sizeof(int) + cap_n * sizeof(AItemQ56)); }
+      nodes[nn] = (AItemQ56){w + lb, w, cur, t-1, (byte)ql, nb}; int p = nh++; heap[p] = nn++;
+      while(p > 0){ int pr = (p-1)>>1; if(nodes[heap[pr]].f <= nodes[heap[p]].f) break; int tmp = heap[pr]; heap[pr] = heap[p]; heap[p] = tmp; p = pr; }
+     }
     }
+   step_q63_sp:
+    q = d.tr[t--][q];
    }
- step_q63:
-   q = d.tr[t--][q];
+  }else{
+   while(t >= end){
+    if(pruned_dual_sp63(&d, &db, sc, t, q, c, cap, b)) goto next_pop63;
+    if((db.L_mask[t] >> q) & 1ULL){
+     INC_EDGE(); double w = c + d.g[t][q];
+     if(w <= cap){
+      tag nb = b ^ DTZ(&d, t, q); int ql = d.tr[t][q]^1; double lb = 0.0;
+      if(nb){ if(t == 0) goto step_q63_dn; lb = lb_dual_sp63(&d, &db, isc, t-1, ql, nb); if(!isfinite(lb) || w + lb > cap) goto step_q63_dn; }
+      if(nn >= cap_n){ cap_n *= 2; nodes = (AItemQ56*)realloc(nodes, cap_n * sizeof(AItemQ56)); track_heap56(cap_h * sizeof(int) + cap_n * sizeof(AItemQ56)); }
+      if(nh >= cap_h){ cap_h *= 2; heap = (int*)realloc(heap, cap_h * sizeof(int)); track_heap56(cap_h * sizeof(int) + cap_n * sizeof(AItemQ56)); }
+      nodes[nn] = (AItemQ56){w + lb, w, cur, t-1, (byte)ql, nb}; int p = nh++; heap[p] = nn++;
+      while(p > 0){ int pr = (p-1)>>1; if(nodes[heap[pr]].f <= nodes[heap[p]].f) break; int tmp = heap[pr]; heap[pr] = heap[p]; heap[p] = tmp; p = pr; }
+     }
+    }
+   step_q63_dn:
+    q = d.tr[t--][q];
+   }
   }
-  if(t >= k && !pruned_dual_sp63(&d, &db, sc, t, q, c, cap, b)){
+  if(t >= k && c * sc + E5M3_LUT[d.mu[t][q]] <= cap * sc){
    while(t > k) q = d.tr[t--][q];
    INC_EDGE(); double w = c + d.g[t][q];
    if(w <= cap){
@@ -5865,19 +5861,34 @@ __attribute__((noinline)) static void run_astar_fp_sp63(const double* z, const t
 static void walk_post_sp63(const DataZNM* d, const Dual16Sp63* db, SeedCore* s, const PNode* post, const byte* slot, double sc, int t, int q, double c, tag b, int l){
  SAMPLE_SP(); INC_NODE();
  double eff = s->best < s->cap ? s->best : s->cap;
- if(t < 0 || pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
+ if(t < 0) return;
  int end = s->r + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
- while(t >= end && q != d->wp[t]){
-  if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
-  if((db->L_mask[t] >> q) & 1ULL){
-   INC_EDGE(); double w = c + d->g[t][q];
-   if(w <= eff && w < s->best){
-    tag nb = b ^ DTZ(d, t, q);
-    if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
-    else if(t > 0){ int ql = d->tr[t][q]^1; if(!pruned_dual_sp63(d, db, sc, t-1, ql, w, eff, nb)){ s->path[l] = t; walk_post_sp63(d, db, s, post, slot, sc, t-1, ql, w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } }
+ if(!db->has_skips){
+  while(t >= end && q != d->wp[t]){
+   if((db->L_mask[t] >> q) & 1ULL){
+    if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
+    INC_EDGE(); double w = c + d->g[t][q];
+    if(w <= eff && w < s->best){
+     tag nb = b ^ DTZ(d, t, q);
+     if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
+     else if(t > 0){ int ql = d->tr[t][q]^1; if(!pruned_dual_sp63(d, db, sc, t-1, ql, w, eff, nb)){ s->path[l] = t; walk_post_sp63(d, db, s, post, slot, sc, t-1, ql, w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } }
+    }
    }
+   q = d->tr[t--][q];
   }
-  q = d->tr[t--][q];
+ }else{
+  while(t >= end && q != d->wp[t]){
+   if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
+   if((db->L_mask[t] >> q) & 1ULL){
+    INC_EDGE(); double w = c + d->g[t][q];
+    if(w <= eff && w < s->best){
+     tag nb = b ^ DTZ(d, t, q);
+     if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
+     else if(t > 0){ int ql = d->tr[t][q]^1; if(!pruned_dual_sp63(d, db, sc, t-1, ql, w, eff, nb)){ s->path[l] = t; walk_post_sp63(d, db, s, post, slot, sc, t-1, ql, w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } }
+    }
+   }
+   q = d->tr[t--][q];
+  }
  }
  if(t < end){
   if(t < k || c * sc + E5M3_LUT[d->mu[t][q]] > eff * sc) return;
@@ -5890,6 +5901,7 @@ static void walk_post_sp63(const DataZNM* d, const Dual16Sp63* db, SeedCore* s, 
   }
   return;
  }
+ if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
  if(s->cut){
   if(slot[b & 255] != 255){ probe_sb_post(d, s, post, slot, t, b, c, l); eff = s->best < s->cap ? s->best : s->cap; }
   if(s->cut == s->n || t < s->idx[s->cut]) return;
@@ -5912,11 +5924,10 @@ static void walk_post_sp63(const DataZNM* d, const Dual16Sp63* db, SeedCore* s, 
  }
 }
 
-__attribute__((noinline)) static void tier3_post_sp63(const DataZNM* d, SeedCore* s, const PNode* post, const byte* slot, double sc, double isc, double cap, int pool_cap, int pool_mode, SpStats63* st){
- SAMPLE_SP(); Dual16Sp63 db;
+static inline void tier3_post_sp63_body(const DataZNM* d, Dual16Sp63* db, SeedCore* s, const PNode* post, const byte* slot, double sc, double isc, double cap, int pool_cap, int pool_mode, SpStats63* st){
  double eff = s->best < cap ? s->best : cap;
- build_dual16_sp63(d, &db, sc, isc, eff, pool_cap, pool_mode, st);
- byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
+ build_dual16_sp63(d, db, sc, isc, eff, pool_cap, pool_mode, st);
+ byte a0 = db->nu_root[d->syn & 15], e0 = db->nu_root[16 + ((d->syn >> 4) & 15)];
  if((a0 > e0 ? a0 : e0) == 255) return;
  INC_NODE(); tag b = d->syn; int k = MEM + 31 - __builtin_clz((unsigned)b), end = s->r + MEM;
  if(s->cut){
@@ -5934,7 +5945,7 @@ __attribute__((noinline)) static void tier3_post_sp63(const DataZNM* d, SeedCore
   if(gj + s->min2u[j] <= eff){
    int atj = s->at[j];
    if(atj >= 0){
-    double lb = lb_dual_sp63(d, &db, isc, atj, s->state[j], rem); double fj = gj + lb;
+    double lb = lb_dual_sp63(d, db, isc, atj, s->state[j], rem); double fj = gj + lb;
     if(fj <= eff && fj < s->best){ int p = nord++; while(p > 0 && ord[p-1].f > fj){ ord[p] = ord[p-1]; p--; } ord[p] = (RootOrd57){fj, j}; }
    }
   }else if(s->cut){
@@ -5946,8 +5957,20 @@ __attribute__((noinline)) static void tier3_post_sp63(const DataZNM* d, SeedCore
   eff = s->best < cap ? s->best : cap;
   if(ord[m].f > eff || ord[m].f >= s->best) break;
   int j = ord[m].j, i = s->idx[j]; s->path[0] = i;
-  walk_post_sp63(d, &db, s, post, slot, sc, s->at[j], s->state[j], s->gap[j], b ^ s->wtag[j], 1);
+  walk_post_sp63(d, db, s, post, slot, sc, s->at[j], s->state[j], s->gap[j], b ^ s->wtag[j], 1);
  }
+}
+
+__attribute__((noinline)) static void tier3_post_sp63(const DataZNM* d, SeedCore* s, const PNode* post, const byte* slot, double sc, double isc, double cap, int pool_cap, int pool_mode, SpStats63* st){
+ SAMPLE_SP(); alignas(32) byte pool_buf[(SP_POOL63_F64 + 2) * 32];
+ Dual16Sp63 db; db.pool = pool_buf;
+ tier3_post_sp63_body(d, &db, s, post, slot, sc, isc, cap, pool_cap, pool_mode, st);
+}
+
+__attribute__((noinline)) static void tier3_post_sp63_p512(const DataZNM* d, SeedCore* s, const PNode* post, const byte* slot, double sc, double isc, double cap, int pool_cap, int pool_mode, SpStats63* st){
+ SAMPLE_SP(); alignas(32) byte pool_buf[(512 + 2) * 32];
+ Dual16Sp63 db; db.pool = pool_buf;
+ tier3_post_sp63_body(d, &db, s, post, slot, sc, isc, cap, pool_cap, pool_mode, st);
 }
 
 __attribute__((noinline)) static void run_sb_post255_sp63(const double* z, const tag* h, int rank, int pool_cap, int pool_mode, SpStats63* st, byte* u, double* cost){
@@ -5964,7 +5987,10 @@ __attribute__((noinline)) static void run_sb_post255_sp63(const double* z, const
   compute_min2u(&s);
   int e_left = (E2_BUDGET / 2) + (e_b > 0 ? e_b : 0);
   walk_post_t2_cap56(&d, &s, post, slot, sc, &e_left, T-1, 0, 0.0, d.syn, 0);
-  if(e_left < 0) tier3_post_sp63(&d, &s, post, slot, sc, isc, cap, pool_cap, pool_mode, st);
+  if(e_left < 0){
+   if(pool_cap <= 512) tier3_post_sp63_p512(&d, &s, post, slot, sc, isc, cap, pool_cap, pool_mode, st);
+   else tier3_post_sp63(&d, &s, post, slot, sc, isc, cap, pool_cap, pool_mode, st);
+  }
  }
  if(s.len){ *cost = s.best; int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = q>>(MEM-1); int f = j<s.len&&s.ans[j]==t; j+=f; q=d.tr[t][q]^f; } }
 }
@@ -5972,19 +5998,34 @@ __attribute__((noinline)) static void run_sb_post255_sp63(const double* z, const
 static void walk_jump_sp63(const DataZNM* d, const Dual16Sp63* db, SeedCore* s, double sc, int t, int q, double c, tag b, int l){
  SAMPLE_SP(); INC_NODE();
  double eff = s->best < s->cap ? s->best : s->cap;
- if(t < 0 || pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
+ if(t < 0) return;
  int end = s->r + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
- while(t >= end && q != d->wp[t]){
-  if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
-  if((db->L_mask[t] >> q) & 1ULL){
-   INC_EDGE(); double w = c + d->g[t][q];
-   if(w <= s->cap && w < s->best){
-    tag nb = b ^ DTZ(d, t, q);
-    if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
-    else if(l+1 < s->limit && t > 0){ int ql = d->tr[t][q]^1; if(!pruned_dual_sp63(d, db, sc, t-1, ql, w, eff, nb)){ s->path[l] = t; walk_jump_sp63(d, db, s, sc, t-1, ql, w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } }
+ if(!db->has_skips){
+  while(t >= end && q != d->wp[t]){
+   if((db->L_mask[t] >> q) & 1ULL){
+    if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
+    INC_EDGE(); double w = c + d->g[t][q];
+    if(w <= s->cap && w < s->best){
+     tag nb = b ^ DTZ(d, t, q);
+     if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
+     else if(l+1 < s->limit && t > 0){ int ql = d->tr[t][q]^1; if(!pruned_dual_sp63(d, db, sc, t-1, ql, w, eff, nb)){ s->path[l] = t; walk_jump_sp63(d, db, s, sc, t-1, ql, w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } }
+    }
    }
+   q = d->tr[t--][q];
   }
-  q = d->tr[t--][q];
+ }else{
+  while(t >= end && q != d->wp[t]){
+   if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
+   if((db->L_mask[t] >> q) & 1ULL){
+    INC_EDGE(); double w = c + d->g[t][q];
+    if(w <= s->cap && w < s->best){
+     tag nb = b ^ DTZ(d, t, q);
+     if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
+     else if(l+1 < s->limit && t > 0){ int ql = d->tr[t][q]^1; if(!pruned_dual_sp63(d, db, sc, t-1, ql, w, eff, nb)){ s->path[l] = t; walk_jump_sp63(d, db, s, sc, t-1, ql, w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } }
+    }
+   }
+   q = d->tr[t--][q];
+  }
  }
  if(t < end){
   if(t < k || c * sc + E5M3_LUT[d->mu[t][q]] > eff * sc) return;
@@ -5997,6 +6038,7 @@ static void walk_jump_sp63(const DataZNM* d, const Dual16Sp63* db, SeedCore* s, 
   }
   return;
  }
+ if(pruned_dual_sp63(d, db, sc, t, q, c, eff, b)) return;
  int n = s->n; unsigned mask = s->bucket[b & 15];
  __m256d z = _mm256_set1_pd(c), vcap = _mm256_set1_pd(eff);
  for(int blk = 0; blk < n; blk += 4){
@@ -6018,7 +6060,8 @@ static void walk_jump_sp63(const DataZNM* d, const Dual16Sp63* db, SeedCore* s, 
 }
 
 __attribute__((noinline)) static void tier3_jump_sp63(const DataZNM* d, SeedCore* s, double sc, double isc, double cap, int pool_cap, int pool_mode, SpStats63* st){
- SAMPLE_SP(); Dual16Sp63 db;
+ SAMPLE_SP(); alignas(32) byte pool_buf[(SP_POOL63_F64 + 2) * 32];
+ Dual16Sp63 db; db.pool = pool_buf;
  double eff = s->best < cap ? s->best : cap;
  build_dual16_sp63(d, &db, sc, isc, eff, pool_cap, pool_mode, st);
  byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
@@ -6065,19 +6108,34 @@ __attribute__((noinline)) static void run_sb_jump_sp63(const double* z, const ta
 #define DEFINE_FXP_SP_WALK63(WNAME, FBNAME, DBTYPE, PRUNE) \
 static void WNAME(const DataFXP56* d, const DBTYPE* db, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int t, int q, int16_t c, tag b, int l){ \
  SAMPLE_SP(); INC_NODE(); int16_t eff = s->best < s->cap ? s->best : s->cap; \
- if(t < 0 || PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
+ if(t < 0) return; \
  int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b); \
- while(t >= end && q != d->wp[t]){ \
-  if(PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
-  if((db->L_mask[t] >> q) & 1ULL){ \
-   INC_EDGE(); int w = c + d->g[t][q]; \
-   if(w <= eff && w < s->best){ \
-    tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; \
-    if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; } \
-    else if(t > 0){ int ql = d->tr[t][q]^1; if(!PRUNE(d, db, sh1, t-1, ql, (int16_t)w, eff, nb)){ s->path[l] = t; WNAME(d, db, s, post, slot, sh1, t-1, ql, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } } \
+ if(!db->has_skips){ \
+  while(t >= end && q != d->wp[t]){ \
+   if((db->L_mask[t] >> q) & 1ULL){ \
+    if(PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
+    INC_EDGE(); int w = c + d->g[t][q]; \
+    if(w <= eff && w < s->best){ \
+     tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; \
+     if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; } \
+     else if(t > 0){ int ql = d->tr[t][q]^1; if(!PRUNE(d, db, sh1, t-1, ql, (int16_t)w, eff, nb)){ s->path[l] = t; WNAME(d, db, s, post, slot, sh1, t-1, ql, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } } \
+    } \
    } \
+   q = d->tr[t--][q]; \
   } \
-  q = d->tr[t--][q]; \
+ }else{ \
+  while(t >= end && q != d->wp[t]){ \
+   if(PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
+   if((db->L_mask[t] >> q) & 1ULL){ \
+    INC_EDGE(); int w = c + d->g[t][q]; \
+    if(w <= eff && w < s->best){ \
+     tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; \
+     if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; } \
+     else if(t > 0){ int ql = d->tr[t][q]^1; if(!PRUNE(d, db, sh1, t-1, ql, (int16_t)w, eff, nb)){ s->path[l] = t; WNAME(d, db, s, post, slot, sh1, t-1, ql, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } } \
+    } \
+   } \
+   q = d->tr[t--][q]; \
+  } \
  } \
  if(t < end){ \
   if(t < k || c + ((int)d->mu[t][q] << sh1) > eff) return; \
@@ -6090,6 +6148,7 @@ static void WNAME(const DataFXP56* d, const DBTYPE* db, SeedFXP56* s, const PNod
   } \
   return; \
  } \
+ if(PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
  if(s->cut){ \
   if(slot[b & 255] != 255){ probe_post_fxp56(d, s, post, slot, t, b, c, l); eff = s->best < s->cap ? s->best : s->cap; } \
   if(s->cut == s->n || t < s->idx[s->cut]) return; \
@@ -6111,19 +6170,34 @@ static void WNAME(const DataFXP56* d, const DBTYPE* db, SeedFXP56* s, const PNod
 } \
 static void FBNAME(const DataFXP56* d, const DBTYPE* db, SeedFXP56* s, int sh1, int t, int q, int16_t c, tag b, int l){ \
  SAMPLE_SP(); INC_NODE(); int16_t eff = s->best < s->cap ? s->best : s->cap; \
- if(t < 0 || PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
+ if(t < 0) return; \
  int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b); \
- while(t >= end){ \
-  if(PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
-  if((db->L_mask[t] >> q) & 1ULL){ \
-   INC_EDGE(); int w = c + d->g[t][q]; \
-   if(w <= eff && w < s->best){ \
-    tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; \
-    if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; } \
-    else if(t > 0){ int ql = d->tr[t][q]^1; if(!PRUNE(d, db, sh1, t-1, ql, (int16_t)w, eff, nb)){ s->path[l] = t; FBNAME(d, db, s, sh1, t-1, ql, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } } \
+ if(!db->has_skips){ \
+  while(t >= end){ \
+   if((db->L_mask[t] >> q) & 1ULL){ \
+    if(PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
+    INC_EDGE(); int w = c + d->g[t][q]; \
+    if(w <= eff && w < s->best){ \
+     tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; \
+     if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; } \
+     else if(t > 0){ int ql = d->tr[t][q]^1; if(!PRUNE(d, db, sh1, t-1, ql, (int16_t)w, eff, nb)){ s->path[l] = t; FBNAME(d, db, s, sh1, t-1, ql, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } } \
+    } \
    } \
+   q = d->tr[t--][q]; \
   } \
-  q = d->tr[t--][q]; \
+ }else{ \
+  while(t >= end){ \
+   if(PRUNE(d, db, sh1, t, q, c, eff, b)) return; \
+   if((db->L_mask[t] >> q) & 1ULL){ \
+    INC_EDGE(); int w = c + d->g[t][q]; \
+    if(w <= eff && w < s->best){ \
+     tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; \
+     if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; } \
+     else if(t > 0){ int ql = d->tr[t][q]^1; if(!PRUNE(d, db, sh1, t-1, ql, (int16_t)w, eff, nb)){ s->path[l] = t; FBNAME(d, db, s, sh1, t-1, ql, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; } } \
+    } \
+   } \
+   q = d->tr[t--][q]; \
+  } \
  } \
  if(t >= k && c + ((int)d->mu[t][q] << sh1) <= eff){ \
   while(t > k) q = d->tr[t--][q]; \
@@ -6139,10 +6213,11 @@ DEFINE_FXP_SP_WALK63(walk_fxp_post_sp63, walk_fxp_fb_sp63, Dual16FxpSp63, pruned
 DEFINE_FXP_SP_WALK63(walk_fxp_post_sp_nib63, walk_fxp_fb_sp_nib63, Dual16FxpSpNib63, pruned_fxp_sp_nib63)
 
 __attribute__((noinline)) static void tier3_fxp_sp63(const DataFXP56* d, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int is_fb, int pool_cap, int pool_mode, SpStats63* st){
- SAMPLE_SP(); Dual16FxpSp63 db;
+ SAMPLE_SP(); alignas(32) byte pool_buf[(SP_POOL63_FXP + 2) * 32];
+ Dual16FxpSp63 db; db.pool = pool_buf;
  int16_t eff = s->best < s->cap ? s->best : s->cap;
  db.mult_lo = (eff > 0) ? (((uint32_t)eff << 16) / 254u) : 0u;
- build_fxp_sp_core63(d, eff, pool_cap, pool_mode, 0, db.A_mask, db.L_mask, db.row_off, db.nu_root, (byte*)db.pool, st);
+ db.has_skips = build_fxp_sp_core63(d, eff, pool_cap, pool_mode, 0, db.A_mask, db.L_mask, db.idx, db.nu_root, db.pool, st);
  byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
  if((a0 > e0 ? a0 : e0) == 255) return;
  if(is_fb){ walk_fxp_fb_sp63(d, &db, s, sh1, T-1, 0, 0, d->syn, 0); return; }
@@ -6164,14 +6239,13 @@ __attribute__((noinline)) static void tier3_fxp_sp63(const DataFXP56* d, SeedFXP
  for(int m = 0; m < nord; m++){ eff = s->best < s->cap ? s->best : s->cap; if(ord[m].f > eff || ord[m].f >= s->best) break; int j = ord[m].j, i = s->idx[j]; s->path[0] = i; walk_fxp_post_sp63(d, &db, s, post, slot, sh1, s->at[j], s->state[j], s->gap[j], b ^ s->wtag[j], 1); }
 }
 
-__attribute__((noinline)) static void tier3_fxp_sp_nib63(const DataFXP56* d, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int is_fb, int pool_cap, int pool_mode, SpStats63* st){
- SAMPLE_SP(); Dual16FxpSpNib63 db;
+static inline void tier3_fxp_sp_nib63_body(const DataFXP56* d, Dual16FxpSpNib63* db, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int is_fb, int pool_cap, int pool_mode, SpStats63* st){
  int16_t eff = s->best < s->cap ? s->best : s->cap;
- db.mult_nib = (eff > 0) ? (((uint32_t)eff * 17u << 16) / 254u) : 0u;
- build_fxp_sp_core63(d, eff, pool_cap, pool_mode, 1, db.A_mask, db.L_mask, db.row_off, db.nu_root, (byte*)db.pool, st);
- byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
+ db->mult_nib = (eff > 0) ? (((uint32_t)eff * 17u << 16) / 254u) : 0u;
+ db->has_skips = build_fxp_sp_core63(d, eff, pool_cap, pool_mode, 1, db->A_mask, db->L_mask, db->idx, db->nu_root, db->pool, st);
+ byte a0 = db->nu_root[d->syn & 15], e0 = db->nu_root[16 + ((d->syn >> 4) & 15)];
  if((a0 > e0 ? a0 : e0) == 255) return;
- if(is_fb){ walk_fxp_fb_sp_nib63(d, &db, s, sh1, T-1, 0, 0, d->syn, 0); return; }
+ if(is_fb){ walk_fxp_fb_sp_nib63(d, db, s, sh1, T-1, 0, 0, d->syn, 0); return; }
  INC_NODE(); tag b = d->syn; int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
  if(s->cut){ if(slot[b & 255] != 255){ probe_post_fxp56(d, s, post, slot, T-1, b, 0, 0); eff = s->best < s->cap ? s->best : s->cap; } if(s->cut == s->n) return; }
  RootOrdF57 ord[32]; int nord = 0;
@@ -6184,10 +6258,22 @@ __attribute__((noinline)) static void tier3_fxp_sp_nib63(const DataFXP56* d, See
   INC_EDGE();
   if(gj + s->min2u[j] <= eff){
    int atj = s->at[j];
-   if(atj >= 0){ int lb = lb_fxp_sp_nib63(d, &db, sh1, atj, s->state[j], rem); int fj = gj + lb; if(fj <= eff && fj < s->best){ int p = nord++; while(p > 0 && ord[p-1].f > fj){ ord[p] = ord[p-1]; p--; } ord[p] = (RootOrdF57){fj, j}; } }
+   if(atj >= 0){ int lb = lb_fxp_sp_nib63(d, db, sh1, atj, s->state[j], rem); int fj = gj + lb; if(fj <= eff && fj < s->best){ int p = nord++; while(p > 0 && ord[p-1].f > fj){ ord[p] = ord[p-1]; p--; } ord[p] = (RootOrdF57){fj, j}; } }
   }else if(s->cut){ int tj = s->back[j]; if(tj >= s->idx[0] && slot[rem & 255] != 255){ s->path[0] = i; probe_post_fxp56(d, s, post, slot, tj, rem, (int16_t)gj, 1); eff = s->best < s->cap ? s->best : s->cap; } }
  }
- for(int m = 0; m < nord; m++){ eff = s->best < s->cap ? s->best : s->cap; if(ord[m].f > eff || ord[m].f >= s->best) break; int j = ord[m].j, i = s->idx[j]; s->path[0] = i; walk_fxp_post_sp_nib63(d, &db, s, post, slot, sh1, s->at[j], s->state[j], s->gap[j], b ^ s->wtag[j], 1); }
+ for(int m = 0; m < nord; m++){ eff = s->best < s->cap ? s->best : s->cap; if(ord[m].f > eff || ord[m].f >= s->best) break; int j = ord[m].j, i = s->idx[j]; s->path[0] = i; walk_fxp_post_sp_nib63(d, db, s, post, slot, sh1, s->at[j], s->state[j], s->gap[j], b ^ s->wtag[j], 1); }
+}
+
+__attribute__((noinline)) static void tier3_fxp_sp_nib63(const DataFXP56* d, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int is_fb, int pool_cap, int pool_mode, SpStats63* st){
+ SAMPLE_SP(); alignas(16) byte pool_buf[(SP_POOL63_NIB + 2) * 16];
+ Dual16FxpSpNib63 db; db.pool = pool_buf;
+ tier3_fxp_sp_nib63_body(d, &db, s, post, slot, sh1, is_fb, pool_cap, pool_mode, st);
+}
+
+__attribute__((noinline)) static void tier3_fxp_sp_nib63_p512(const DataFXP56* d, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int is_fb, int pool_cap, int pool_mode, SpStats63* st){
+ SAMPLE_SP(); alignas(16) byte pool_buf[(512 + 2) * 16];
+ Dual16FxpSpNib63 db; db.pool = pool_buf;
+ tier3_fxp_sp_nib63_body(d, &db, s, post, slot, sh1, is_fb, pool_cap, pool_mode, st);
 }
 
 __attribute__((noinline)) static void run_fxp_sp63(const int8_t* yq, double inv_sc, const tag* h, int rank, int use_nib, int pool_cap, int pool_mode, SpStats63* st, byte* u, double* cost){
@@ -6211,8 +6297,10 @@ __attribute__((noinline)) static void run_fxp_sp63(const int8_t* yq, double inv_
  if(s.n != rank){
   int e_left = E2_BUDGET; walk_fxp_fb_cap(&d, &s, sh1, &e_left, T-1, 0, 0, d.syn, 0);
   if(e_left < 0){
-   if(use_nib) tier3_fxp_sp_nib63(&d, &s, NULL, NULL, sh1, 1, pool_cap, pool_mode, st);
-   else tier3_fxp_sp63(&d, &s, NULL, NULL, sh1, 1, pool_cap, pool_mode, st);
+   if(use_nib){
+    if(pool_cap <= 512) tier3_fxp_sp_nib63_p512(&d, &s, NULL, NULL, sh1, 1, pool_cap, pool_mode, st);
+    else tier3_fxp_sp_nib63(&d, &s, NULL, NULL, sh1, 1, pool_cap, pool_mode, st);
+   }else tier3_fxp_sp63(&d, &s, NULL, NULL, sh1, 1, pool_cap, pool_mode, st);
   }
  }else{
   int e_b = E2_BUDGET / 2; s.cut = s.total = 0; memset(slot, 255, sizeof slot);
@@ -6241,8 +6329,10 @@ __attribute__((noinline)) static void run_fxp_sp63(const int8_t* yq, double inv_
   int e_left = (E2_BUDGET / 2) + (e_b > 0 ? e_b : 0);
   walk_fxp_post_t2(&d, &s, post, slot, sh1, &e_left, T-1, 0, 0, d.syn, 0);
   if(e_left < 0){
-   if(use_nib) tier3_fxp_sp_nib63(&d, &s, post, slot, sh1, 0, pool_cap, pool_mode, st);
-   else tier3_fxp_sp63(&d, &s, post, slot, sh1, 0, pool_cap, pool_mode, st);
+   if(use_nib){
+    if(pool_cap <= 512) tier3_fxp_sp_nib63_p512(&d, &s, post, slot, sh1, 0, pool_cap, pool_mode, st);
+    else tier3_fxp_sp_nib63(&d, &s, post, slot, sh1, 0, pool_cap, pool_mode, st);
+   }else tier3_fxp_sp63(&d, &s, post, slot, sh1, 0, pool_cap, pool_mode, st);
   }
  }
  if(s.len){ *cost = (double)s.best * inv_sc; int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = (byte)(q>>(MEM-1)); int f = j<s.len&&s.ans[j]==t; j+=f; q=d.tr[t][q]^f; } }

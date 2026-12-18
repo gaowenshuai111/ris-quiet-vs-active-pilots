@@ -21,6 +21,9 @@ losing_nodes = 0
 dense_nodes = 0
 exact_eq_feasible = 0
 
+copy_invariance_checks = 0
+sentinel_checks = 0
+
 for tr_idx in range(N_TRELLIS):
     # Random radix-2 shift-register predecessors: p0 = (2*q)%S or +1
     tr = np.zeros((T, S), dtype=np.int32)
@@ -104,10 +107,13 @@ for tr_idx in range(N_TRELLIS):
                     c_los_prev = 0 if gp == 0 else prev_F[p1, gp]
                     c_los = sat_add(gq, c_los_prev)
                     nxt_F[q, gam] = min(c_surv, c_los)
-        # Verify Theorem 3 identity (18) AND exact equality whenever R + D < 255!
+        # Verify Theorem 3 identity (18), exact equality whenever R + D < 255, and copy-only survivor invariance!
         for q in range(S):
             if A[t, q]:
                 rq = R[t, q]
+                if not L[t, q]:
+                    assert np.array_equal(nxt_F[q], prev_F[tr[t, q]]), f"COPY-INV FAIL tr={tr_idx} t={t} q={q}"
+                    copy_invariance_checks += LANES
                 for gam in range(LANES):
                     lhs = sat_add(rq, D[t, q, gam])
                     rhs = sat_add(rq, nxt_F[q, gam])
@@ -116,8 +122,30 @@ for tr_idx in range(N_TRELLIS):
                         assert nxt_F[q, gam] == D[t, q, gam]
                         exact_eq_feasible += 1
                     total_checks += 1
+        # Verify sentinel-encoded pool lookup (slot 0 = all-0 omitted active, slot 1 = all-255 inactive)
+        admitted = (t % 2 == 0)
+        pool = [np.zeros(LANES, dtype=np.int32), np.full(LANES, 255, dtype=np.int32)]
+        idx_row = np.ones(S, dtype=np.int32) # default slot 1 (255 = inactive)
+        for q in range(S):
+            if A[t, q]:
+                if admitted:
+                    idx_row[q] = len(pool)
+                    pool.append(nxt_F[q].copy())
+                else:
+                    idx_row[q] = 0
+        for q in range(S):
+            vec = pool[idx_row[q]]
+            if not A[t, q]:
+                assert np.all(vec == 255)
+            elif admitted:
+                assert np.array_equal(vec, nxt_F[q])
+            else:
+                assert np.all(vec == 0)
+            sentinel_checks += 1
         prev_F = nxt_F
 
 print(f"ORACLE PASS! {total_checks:,} saturated lane checks, 0 failures!")
 print(f"  Feasible strict-equality checks (R+D<255 => F==D): {exact_eq_feasible:,}")
+print(f"  Copy-only survivor-invariance lane checks (q in A\\L): {copy_invariance_checks:,}")
+print(f"  Sentinel-indexed pool lookup checks (admitted/omitted/inactive): {sentinel_checks:,}")
 print(f"  Dense={dense_nodes:,}, Active A_t={active_nodes:,} ({100*active_nodes/dense_nodes:.1f}%), Full-Update L_t={losing_nodes:,} ({100*losing_nodes/dense_nodes:.1f}%)")

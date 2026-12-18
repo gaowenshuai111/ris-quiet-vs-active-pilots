@@ -1,10 +1,7 @@
-\begin{tabular}{lrrrrr}\toprule
-States & $r$ & Correct & Wrong & Erasure & Changed\\\midrule
-4 & 16 & 767 & 0 & 1281 & 4\\
-4 & 32 & 935 & 12 & 1101 & 5\\
-8 & 16 & 950 & 3 & 1095 & 2\\
-8 & 32 & 1115 & 13 & 920 & 3\\
-64 & 16 & 1181 & 2 & 865 & 2\\
-64 & 32 & 1311 & 10 & 727 & 2\\
-64 (i16) & 32 & 1314 & 10 & 724 & --\\
+\begin{tabular}{lrrrr}\toprule
+States & \multicolumn{2}{c}{$r{=}16$ (C/W, Chg)} & \multicolumn{2}{c}{$r{=}32$ (C/W, Chg)}\\\midrule
+4 & 767/0 & 4 & 935/12 & 5\\
+8 & 950/3 & 2 & 1115/13 & 3\\
+64 & 1181/2 & 2 & 1311/10 & 2\\
+64 (i16) & -- & -- & 1314/10 & --\\
 \bottomrule\end{tabular}
