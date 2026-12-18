@@ -122,7 +122,7 @@ cap_rows.append([
 ])
 if fm32['wm'].shape[0] >= 3:
     cap_rows.append([
-        r'\textbf{FXP-SB-Post-Nib} (4b)', '1021',
+        r'\textbf{FXP-SB-Post-Nib17} (4b)', '1021',
         f'{fm32["meas"][2,:,0].max()/1024.0:.1f}',
         f'{np.percentile(fm32["wm"][2], 99):.1f}',
         f'{fm32["wm"][2].max():.1f}',
@@ -152,7 +152,7 @@ for idx, desc in abl_items:
         f'{st[3]:.1f}', f'{int(st[4]):,}', f'{int(st[5]):,}'
     ])
 abl_rows.append([
-    r'\textbf{FXP-SB-Post-QPT} (7-bit LLR \texttt{int16}, 40.4~KiB fwd)',
+    r'\textbf{FXP-SB-Post-QPT} (\textsc{BFP-i16}, 40.4~KiB fwd)',
     f'{np.median(fm32["pooled"][0]):.1f}',
     f'{np.percentile(fm32["pooled"][0], 99):.1f}',
     f'{np.percentile(fm32["wm"][0], 99):.1f}',
@@ -163,7 +163,7 @@ abl_rows.append([
 ])
 if fm32['wm'].shape[0] >= 3:
     abl_rows.append([
-        r'\textbf{FXP-SB-Post-Nib} (7-bit \texttt{int16} + 4b Nibble-QPT)',
+        r'\textbf{FXP-SB-Post-Nib17} (\textsc{BFP-i16} + 15-lvl 4b Nib)',
         f'{np.median(fm32["pooled"][2]):.1f}',
         f'{np.percentile(fm32["pooled"][2], 99):.1f}',
         f'{np.percentile(fm32["wm"][2], 99):.1f}',
@@ -201,6 +201,25 @@ for mj in SHOW_256:
         f'{int(m256[k, :, 1].max()):,}',
         f'{int(m256[k, :, 2].max()):,}',
     ])
+FXP256 = None
+if Path(data_path('v57_fxp256_rep1.npz')).exists():
+    f256s = [np.load(data_path(f'v57_fxp256_rep{i}.npz')) for i in (1, 2, 3)]
+    ft256 = np.stack([v['times'] for v in f256s])
+    fwm256 = np.median(ft256.reshape(12, 3, 2048), axis=0)
+    fp256 = ft256.transpose(2, 0, 1, 3).reshape(3, -1)
+    fm256 = f256s[0]['meas']
+    FXP256 = dict(wm=fwm256, pooled=fp256, meas=fm256)
+    for fi, flbl in [(0, r'\textbf{FXP-SB-Post-QPT} (flagless, \texttt{i16})'), (2, r'\textbf{FXP-SB-Post-Nib17} (flagless, 4b)')]:
+        l256_rows.append([
+            flbl,
+            f'{np.median(fp256[fi]):.1f}',
+            f'{np.percentile(fp256[fi], 99):.1f}',
+            f'{np.percentile(fwm256[fi], 99):.1f}',
+            f'{fwm256[fi].max():.1f}',
+            f'{fm256[fi, :, 0].max()/1024.0:.1f}',
+            f'{int(fm256[fi, :, 1].max()):,}',
+            f'{int(fm256[fi, :, 2].max()):,}',
+        ])
 tab('l256', 'lrrrrrrr',
     r'Method (64 states, $L{=}256$, $r{=}32$) & Med. & p99 & WM-p99 & Max & KiB & Nodes & Edges',
     l256_rows)
@@ -255,12 +274,14 @@ for ci, cname in comps:
     lo95, hi95 = np.quantile(diff, [0.025, 0.975])
     print(f'  {cname:14s}: Bonf=[{lo:6.1f}, {hi:6.1f}]  unadj95=[{lo95:6.1f}, {hi95:6.1f}]  pt={s64_32[ci,6]-s64_32[21,6]:6.2f}')
 
-# Also FXP-SB-Post-QPT vs SB-Jump-QPT & SB-Idx-50-QPT (unadjusted 95% CI)
-p99_fxp = np.percentile(fm32['wm'][0][idx_boot], 99, axis=1)
-for ci, cname in [(18,'SB-Jump-QPT'), (19,'SB-Idx-50-QPT'), (21,'SB-Post-255-QPT')]:
-    diff = np.percentile(wm64[ci][idx_boot], 99, axis=1) - p99_fxp
-    lo95, hi95 = np.quantile(diff, [0.025, 0.975])
-    print(f'  {cname:14s} - FXP-SB-Post-QPT: unadj95=[{lo95:6.1f}, {hi95:6.1f}] pt={s64_32[ci,6]-np.percentile(fm32["wm"][0],99):6.2f}')
+# Also FXP-SB-Post-QPT & FXP-SB-Post-Nib17 vs binary64 QPT arms (unadjusted 95% CI)
+for fi, fnm in [(0, 'FXP-SB-Post-QPT'), (2, 'FXP-SB-Post-Nib17')]:
+    if fi >= fm32['wm'].shape[0]: continue
+    p99_fxp = np.percentile(fm32['wm'][fi][idx_boot], 99, axis=1)
+    for ci, cname in [(18,'SB-Jump-QPT'), (19,'SB-Idx-50-QPT'), (21,'SB-Post-255-QPT')]:
+        diff = np.percentile(wm64[ci][idx_boot], 99, axis=1) - p99_fxp
+        lo95, hi95 = np.quantile(diff, [0.025, 0.975])
+        print(f'  {cname:14s} - {fnm:17s}: unadj95=[{lo95:6.1f}, {hi95:6.1f}] pt={s64_32[ci,6]-np.percentile(fm32["wm"][fi],99):6.2f}')
 
 for m in (2, 3):
     wmm = D[(m, 32)]['wm']
@@ -290,6 +311,16 @@ for mj, nm in c256:
     lo, hi = np.quantile(diff, [alpha256, 1.0 - alpha256])
     lo95, hi95 = np.quantile(diff, [0.025, 0.975])
     print(f'    {nm:14s}: Bonf=[{lo:6.1f}, {hi:6.1f}]  unadj95=[{lo95:6.1f}, {hi95:6.1f}]')
+if FXP256 is not None:
+    print('  Flagless L=256 BFP-i16 FXP & Paired 95% CIs vs binary64:')
+    for fi, fnm in [(0, 'FXP256-QPT (8b)'), (1, 'FXP256-QPT (otf)'), (2, 'FXP256-Nib17 (4b)')]:
+        print(f'    {fnm:18s}: med={np.median(FXP256["pooled"][fi]):5.1f} p99={np.percentile(FXP256["pooled"][fi],99):5.1f} wm_p99={np.percentile(FXP256["wm"][fi],99):6.2f} wm_max={FXP256["wm"][fi].max():6.1f} KiB={FXP256["meas"][fi,:,0].max()/1024:5.1f} Nodes={int(FXP256["meas"][fi,:,1].max()):5d} Edges={int(FXP256["meas"][fi,:,2].max()):6d}')
+    for fi, fnm in [(0, 'FXP256-QPT'), (2, 'FXP256-Nib17')]:
+        pf = np.percentile(FXP256['wm'][fi][idx_boot], 99, axis=1)
+        for mj, nm in [(4, 'A*-FP-QPT'), (18, 'SB-Jump-QPT'), (21, 'SB-Post-255-QPT')]:
+            diff = np.percentile(wm256[pos256[mj]][idx_boot], 99, axis=1) - pf
+            lo95, hi95 = np.quantile(diff, [0.025, 0.975])
+            print(f'    {nm:16s} - {fnm:13s}: unadj95=[{lo95:6.1f}, {hi95:6.1f}] us')
 
 # Exact McNemar & Newcombe paired non-inferiority on 655,360-word SNR sweep
 def mcnemar_p(n01, n10):
@@ -336,9 +367,14 @@ print(f'  POOLED >=3.5 dB (N={hi_N}, 0 discordances): exact Clopper-Pearson UB95
 tbcc_p = Path(data_path('v57_tbcc.npz'))
 if tbcc_p.exists():
     tb = np.load(str(tbcc_p))
-    print('\n=== REPRODUCIBLE ZERO-TAIL TBCC (64-state, L=120, K_info=104, CRC-16, 0 tails, N=2048/pt) ===')
-    for db, row in zip(tb['ebn0_db'], tb['stats']):
-        print(f'  {db:3.1f} dB: WAVA_T0={row[0]:.2f} us (pass={100*row[3]:.2f}%), 64-wrap_scan={row[1]:.1f} us, surv_wraps={row[2]:.2f}/64 ({100*(1-row[2]/64):.1f}% pruned)')
+    if 'tb_res' in tb:
+        N_tb = int(tb['N'])
+        print(f'\n=== END-TO-END 2D-SIMD ZERO-TAIL TBCC (L=120, R={float(tb["R_tb"]):.4f}) vs ZT (L=126, R={float(tb["R_zt"]):.4f}), N={N_tb}/pt ===')
+        for ri, rk in enumerate(tb['ranks']):
+            for si, db in enumerate(tb['ebn0_db']):
+                r = tb['tb_res'][ri, si]; z = tb['zt_res'][ri, si]
+                print(f'  r={int(rk):2d} {db:3.1f}dB: TBCC FER={100*r[0]/N_tb:5.2f}%({int(r[0]):3d}) UER={int(r[1])} Mean={r[2]:4.1f}us p99={r[3]:5.1f}us [WAVA={100*r[4]:4.1f}% scan={r[6]:4.1f}us surv={r[7]:4.1f}->srch={r[8]:3.1f}] | '
+                      f'ZT FER={100*z[0]/N_tb:5.2f}%({int(z[0]):3d}) UER={int(z[1])} Mean={z[2]:4.1f}us p99={z[3]:4.1f}us')
 
 ext_p = Path(data_path('v59_forney_ext.npz'))
 if ext_p.exists():
@@ -442,7 +478,7 @@ ax2.semilogy(ebn0, lat_mean[:, 5], ':',  color='#083b1d', marker='^', ms=2.6, lw
 ax2.set_xlabel(r'Information-bit $E_b/N_0$ (dB)')
 ax2.set_ylabel(r'Single-call latency ($\mu$s)')
 ax2.set_xlim(0.9, 4.6)
-ax2.set_ylim(2.0, 1400)
+ax2.set_ylim(1.6, 1200)
 ax2.grid(True, which='both', linestyle='--', linewidth=0.35, alpha=0.45)
 ax2.legend(loc='upper right', frameon=True, framealpha=0.93, edgecolor='#cccccc', fontsize=5.3, ncol=2, columnspacing=0.45, handlelength=1.4)
 ax2.set_title('(b) Rank-32 single-call latency vs. $E_b/N_0$', fontsize=7.8, pad=22)
@@ -452,16 +488,21 @@ fig.savefig(OUT_DIR / 'fer_uer.pdf', bbox_inches='tight')
 if OUT_DIR == Path('.'):
     fig.savefig('fer_uer.png', dpi=200, bbox_inches='tight')
 plt.close(fig)
-v60_p = Path(data_path('v60_innovations.npz'))
-if v60_p.exists():
-    v60 = np.load(str(v60_p))
-    ux, ua = v60['us_exact'], v60['us_avx2']
-    print(f'\n=== V60 JENSEN-AVX2 PROP.9 ({int(v60["n_fb_checked"])} fallbacks, 0 violations) & QPT PARETO ===')
-    print(f'  Exact C vs Jensen-AVX2: SC={ux[0]:.1f}->{ua[0]:.2f} us ({ux[0]/ua[0]:.1f}x) | Q16={ux[1]:.1f}->{ua[1]:.2f} us ({ux[1]/ua[1]:.1f}x)')
-    print(f'  1.5dB FER/UER: SC {v60["fu_sc_ex"].tolist()}->{v60["fu_sc_av"].tolist()} | Q16 {v60["fu_q_ex"].tolist()}->{v60["fu_q_av"].tolist()}')
+v61_p = Path(data_path('v61_innovations.npz'))
+if v61_p.exists():
+    v61 = np.load(str(v61_p))
+    ux, ua = v61['us_exact'], v61['us_avx2']
+    print(f'\n=== V61 FE_UPWARD JENSEN-AVX2 ({int(v61["n_fb_checked"])} fallbacks + {int(v61["n_stress_checked"])} high-SNR stress, 0 violations) & NIB17 PARETO & CHANNELS ===')
+    print(f'  Exact C: SC={ux[0]:.1f} us, Q16={ux[1]:.1f} us | 1.5dB FU: SC={v61["fu_sc_ex"].tolist()} Q16={v61["fu_q_ex"].tolist()}')
+    for u8, nm in [(0, '16-knot'), (1, ' 8-knot')]:
+        print(f'  FE_UPWARD {nm}: SC={ua[u8,0]:.2f}us ({ux[0]/ua[u8,0]:.1f}x, slack={v61["slack_sc"][u8,1]:+.4f}/{v61["slack_sc"][u8,2]:+.4f}) FU={v61["fu_sc_av"][u8].tolist()} | '
+              f'Q16={ua[u8,1]:.2f}us ({ux[1]/ua[u8,1]:.1f}x, slack={v61["slack_q16"][u8,1]:+.4f}/{v61["slack_q16"][u8,2]:+.4f}) FU={v61["fu_q_av"][u8].tolist()}')
     for li, Lx in enumerate((126, 256)):
-        for mi, lbl in enumerate(v60['pareto_labels']):
-            s = v60['pareto_stats'][li, mi]
-            print(f'  Pareto L={Lx} {lbl:22s}: Med={s[0]:5.1f} WM-p99={s[2]:5.1f} Max={s[3]:5.1f} KiB={s[4]:5.1f} Nodes={int(s[5]):4d} Edges={int(s[6]):5d}')
+        for mi, lbl in enumerate(v61['pareto_labels']):
+            s = v61['pareto_stats'][li, mi]
+            print(f'  Pareto L={Lx} {lbl:24s}: Med={s[0]:5.1f} WM-p99={s[2]:5.1f} Max={s[3]:5.1f} KiB={s[4]:5.1f} Nodes={int(s[5]):4d} Edges={int(s[6]):5d}')
+    N_ch = int(v61['ch_N'])
+    for nm, cnt in zip(v61['ch_names'], v61['ch_counts']):
+        print(f'  Channel {nm:24s} (N={N_ch}): f64={cnt[0]:4d} ({100*cnt[0]/N_ch:5.2f}%) | Static16={cnt[1]:4d} ({100*cnt[1]/N_ch:5.2f}%) | BFP-i16={cnt[2]:4d} ({100*cnt[2]/N_ch:5.2f}%)')
 
-print(f'\n[Done] Generated all streamlined Rev60 LaTeX tables and publication figures in {OUT_DIR}!')
+print(f'\n[Done] Generated all streamlined Rev61 LaTeX tables and publication figures in {OUT_DIR}!')

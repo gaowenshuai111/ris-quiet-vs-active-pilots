@@ -9,7 +9,7 @@
 \title{Supplementary Material for CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index}
 \author{W.~S.~Gao}
 \maketitle
-\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete Rev60 standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2} and Corollary~2 nibble-compressed/all-16-bit quotient Pareto frontier, zero-FP 7-bit-LLR \texttt{int16} L1D-resident decoders (150.5~KiB 8-bit and 98.0~KiB nibble-compressed peak, with explicit \texttt{int16} non-overflow proof), 16-method $L=256$ flagless study, zero-tail TBCC front-end (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority, 655,360-word SNR sweep with Corollary~3 register-only Jensen-AVX2 Proposition~9 certificates ($32$--$36\times$ speedup) and $\pm2$~dB mismatch sensitivity, and external $L_{\rm list}$-SLVD comparison (\texttt{v59\_forney\_ext.npz}, \texttt{v60\_innovations.npz}). Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
+\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2} and Corollary~2 exact 15-level \textsc{Nib17} / all-16-bit quotient Pareto frontier, dyadic block-floating-point \texttt{int16} L1D decoders (\textsc{BFP-i16}: 150.5~KiB 8-bit and 98.0~KiB \textsc{Nib17} at $L=126$; 322.7/205.2~KiB at flagless $L=256$, with explicit non-overflow proof), real-world wireless channel validation ($\pm20$~dB AGC, i.i.d.\ Rayleigh fading, 16-QAM BICM), end-to-end 2D-SIMD zero-tail TBCC vs.\ zero-terminated decoding (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority over 655,360 words, formally admissible candidate-shifted \texttt{FE\_UPWARD} Jensen-AVX2 Proposition~9 certificates ($25$--$65\times$ speedup, 0 violations across 1--30~dB) with $\pm2$~dB mismatch, and external $L_{\rm list}$-SLVD (\texttt{v59\_forney\_ext.npz}, \texttt{v61\_innovations.npz}). Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
 \begin{center}\small
 \begin{tabular}{lll}\toprule
 Main paper&Here&Supporting evidence\\\midrule
@@ -51,7 +51,7 @@ For the flagless Corollary extension, we generated 10,000 random forests (seed 5
 \begin{tabular}{ll}\toprule
 Field&Value\\\midrule
 Host&Windows x64, logical CPU 7, single calling thread\\
-Compiler&GCC 16.2, \texttt{-O3 -mavx2 -ffp-contract=off} (\texttt{bench\_v57.c})\\
+Compiler&GCC 16.2, \texttt{-O3 -mavx2 -ffp-contract=off -frounding-math} (\texttt{bench\_v57.c})\\
 Generator&Python 3.9.9, NumPy 2.0.2, default RNG\\
 Input seeds&$509000+m$ ($L\in\{122,123,126\}$), $540256$ ($L=256$), $+100$ for $\sigma$\\
 Ordering&4344, 4345, 4346 ($L\le126$) and 5601--5603 ($L=256$) in three OS processes\\
@@ -74,14 +74,14 @@ Each method processes the complete array in fixed word order, with method order 
 \medskip\noindent\textbf{Competitive-amortized Tier-2 budget ($E_2=4L$) and QPT-ordered root seeds.} Tier~1 ($B_8$, $E_0=256$) resolves 50.7\% of recoverable 64-state rank-32 words without bounds or indexing. Tier~2 enforces a single competitive budget $E_2=4L$ ($504$ edges at $L=126$, $1024$ at $L=256$), split as $E_b=2L$ for index construction (with Proposition~2 rollback if reached) and $E_w=2L+E_b^{\rm rem}$ for Tier-2 search, applied identically across all indexed QPT comparators (\textsc{SB-Jump-QPT} receives the same $4L$ search budget). Upon Tier-3 escalation, surviving unindexed root seeds are sorted in a 512-byte stack array by ascending $f_j=a_j+\mathrm{lb}_{\rm QPT}$, cutting \textsc{SB-Post-255-QPT} max edges to 4636 ($L=126$) and 11,777 ($L=256$)---lowest among all heap-free QPT decoders.
 
 \newpage
-\noindent\textbf{Standalone storage accounting.} Both \texttt{DataBase} and \texttt{DataZNM} share compile-time verified identical sizes (6472, 11,936, 89,840, and 182,536~bytes across 4, 8, 64/$L{=}126$, and 64/$L{=}256$). The active \textsc{SB-Post-255} index is exactly \textbf{1021~bytes ($\le1$~KiB)}, giving $+0.7$~KiB over \textsc{Post-255} (95.7 vs.\ 95.0~KiB). When Tier~3 activates, the isolated \texttt{noinline} frame allocates prefix-skipped stride-2 \texttt{Dual16S2} ($\lceil(L-m-16)/2\rceil\cdot 32S+64$~bytes including \texttt{nu\_root[32]} and 32-B-aligned \texttt{delta\_lo}: 6.56, 13.06, 104.06, and 234.06~KiB at 4, 8, 64/$L{=}126$, and 64/$L{=}256$; \texttt{Single16S2} uses half). In our 7-bit-LLR \texttt{int16} build (\textsc{FXP-SB-Post-QPT}), \texttt{DataFXP56} occupies \textbf{41,384~bytes (40.4~KiB)}---verified at compile time to fit inside a 48-KiB L1D cache---yielding 150.5~KiB Tier-3 peak (354 nodes, 5026 edges), or \textbf{98.0~KiB} total peak via Corollary~2's 52.0-KiB 4-bit nibble-compressed \texttt{Dual16FXPNib60} (\textsc{FXP-SB-Post-Nib}, 452 nodes, 7631 edges).
+\noindent\textbf{Standalone storage accounting.} Both \texttt{DataBase} and \texttt{DataZNM} share compile-time verified identical sizes (6472, 11,936, 89,840, and 182,536~bytes across 4, 8, 64/$L{=}126$, and 64/$L{=}256$). The active \textsc{SB-Post-255} index is exactly \textbf{1021~bytes ($\le1$~KiB)}, giving $+0.7$~KiB over \textsc{Post-255} (95.7 vs.\ 95.0~KiB). When Tier~3 activates, the isolated \texttt{noinline} frame allocates prefix-skipped stride-2 \texttt{Dual16S2} ($\lceil(L-m-16)/2\rceil\cdot 32S+64$~bytes including \texttt{nu\_root[32]} and 32-B-aligned \texttt{delta\_lo}: 6.56, 13.06, 104.06, and 234.06~KiB at 4, 8, 64/$L{=}126$, and 64/$L{=}256$; \texttt{Single16S2} uses half). In our \textsc{BFP-i16} build (\textsc{FXP-SB-Post-QPT}), \texttt{DataFXP56} occupies \textbf{41,384~bytes (40.4~KiB)} at $L=126$---verified at compile time to fit inside a 48-KiB L1D cache---yielding 150.5~KiB Tier-3 peak (354 nodes, 5026 edges), or \textbf{98.0~KiB} total peak via Corollary~2's exact 15-level 52.0-KiB \texttt{Dual16FXPNib60} (\textsc{FXP-SB-Post-Nib17}, 404 nodes, 5897 edges; 322.7/205.2~KiB at flagless $L=256$).
 
-\medskip\noindent\textbf{Paired resampling.} Taking each word's median across twelve calls per arm and drawing 4000 paired bootstrap replicates of 2048 words (seed 507011), comparator minus \textsc{SB-Post-255-QPT}:
+\medskip\noindent\textbf{Paired resampling.} Taking each word's median across twelve calls per arm (all arms measured in the same clock/thermal session) and drawing 4000 paired bootstrap replicates of 2048 words (seed 507011), comparator minus \textsc{SB-Post-255-QPT}:
 \begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}\sloppy
-\item \emph{4~states, rank~32 (6-contrast Bonferroni):} \textsc{SB-Jump} $[45.2,67.7]$, \textsc{SB-Idx-50} $[21.3,47.8]$, \textsc{SB-Idx-255} $[3.7,18.6]$, \textsc{SB-Jump-QPT} $[1.3,12.7]$, \textsc{SB-Idx-50-QPT} $[-1.3,7.1]$, and \textsc{SB-Idx-255-QPT} $[-2.9,5.8]$~\us.
-\item \emph{8~states, rank~32 (6-contrast Bonferroni):} \textsc{SB-Jump} $[40.8,70.0]$, \textsc{SB-Idx-50} $[21.2,43.7]$, \textsc{SB-Idx-255} $[11.1,23.2]$, \textsc{SB-Jump-QPT} $[-2.0,5.2]$, \textsc{SB-Idx-50-QPT} $[-4.0,2.9]$, and \textsc{SB-Idx-255-QPT} $[-5.5,2.1]$~\us.
-\item \emph{64~states, $L=126$, rank~32 (13-contrast Bonferroni, unadjusted 95\% in parentheses):} A* $[276.0,496.7]$ ($[291.9,425.0]$), \textsc{A*-FP-$\mu^{(1)}$} $[79.4,136.5]$ ($[86.5,132.7]$), \textsc{A*-FP-$\mu^{(2)}$} $[57.2,98.6]$ ($[65.5,95.8]$), \textsc{A*-FP-QPT} $[-15.5,-3.2]$ ($[-13.9,-6.4]$), \textsc{Lazy-SLVD} $[424.6,695.4]$ ($[451.4,641.5]$), \textsc{Post-255} $[42.4,84.0]$ ($[45.4,76.8]$), \textsc{SB-Jump} $[28.6,54.6]$ ($[31.4,48.9]$), \textsc{SB-Idx-50} $[24.0,50.6]$ ($[28.7,46.4]$), \textsc{SB-Idx-255} $[19.3,42.6]$ ($[23.0,39.7]$), \textsc{SB-Post-255} $[23.1,46.0]$ ($[27.7,43.7]$), \textsc{SB-Jump-QPT} $[-6.5,3.3]$ ($[-4.7,-0.3]$), \textsc{SB-Idx-50-QPT} $[-4.2,4.7]$ ($[-2.5,2.5]$), and \textsc{SB-Idx-255-QPT} $[-5.9,3.0]$ ($[-4.4,2.1]$)~\us.
-\item \emph{64~states, $L=256$ flagless, rank~32 (12-contrast Bonferroni, unadjusted 95\% in parentheses):} A* $[711.8,1062.5]$ ($[743.0,925.1]$), \textsc{A*-FP-$\mu^{(1)}$} $[235.4,445.9]$ ($[258.9,403.9]$), \textsc{A*-FP-$\mu^{(2)}$} $[156.0,299.1]$ ($[171.5,281.3]$), \textsc{A*-FP-QPT} $[-2.5,18.4]$ ($[0.1,14.4]$), \textsc{Post-255} $[59.0,146.3]$ ($[65.7,126.2]$), \textsc{SB-Jump} $[72.1,149.1]$ ($[81.1,140.1]$), \textsc{SB-Idx-50} $[34.8,104.0]$ ($[39.1,75.6]$), \textsc{SB-Idx-255} $[17.4,80.1]$ ($[27.5,58.3]$), \textsc{SB-Post-255} $[13.5,62.8]$ ($[20.2,58.3]$), \textsc{SB-Jump-QPT} $[-12.8,7.2]$ ($[-7.2,4.4]$), \textsc{SB-Idx-50-QPT} $[-4.7,17.6]$ ($[-1.7,13.0]$), and \textsc{SB-Idx-255-QPT} $[-12.0,3.4]$ ($[-7.6,1.6]$)~\us.
+\item \emph{4~states, rank~32 (6-contrast Bonferroni):} \textsc{SB-Jump} $[38.9,67.2]$, \textsc{SB-Idx-50} $[20.8,34.2]$, \textsc{SB-Idx-255} $[5.6,16.8]$, \textsc{SB-Jump-QPT} $[3.0,8.4]$, \textsc{SB-Idx-50-QPT} $[-0.2,4.0]$, and \textsc{SB-Idx-255-QPT} $[-1.2,-0.4]$~\us.
+\item \emph{8~states, rank~32 (6-contrast Bonferroni):} \textsc{SB-Jump} $[38.7,61.5]$, \textsc{SB-Idx-50} $[24.8,43.4]$, \textsc{SB-Idx-255} $[11.0,23.7]$, \textsc{SB-Jump-QPT} $[1.4,6.7]$, \textsc{SB-Idx-50-QPT} $[-0.8,3.8]$, and \textsc{SB-Idx-255-QPT} $[-1.0,-0.2]$~\us.
+\item \emph{64~states, $L=126$, rank~32 (13-contrast Bonferroni, unadjusted 95\% in parentheses):} A* $[241.4,376.4]$ ($[262.9,360.9]$), \textsc{A*-FP-$\mu^{(1)}$} $[73.0,125.1]$ ($[81.1,117.0]$), \textsc{A*-FP-$\mu^{(2)}$} $[52.3,94.6]$ ($[59.9,89.3]$), \textsc{A*-FP-QPT} $[-7.1,-1.6]$ ($[-6.5,-3.2]$), \textsc{Lazy-SLVD} $[346.2,532.0]$ ($[371.8,504.7]$), \textsc{Post-255} $[46.7,78.7]$ ($[48.6,65.4]$), \textsc{SB-Jump} $[32.5,52.8]$ ($[34.6,49.9]$), \textsc{SB-Idx-50} $[29.6,49.6]$ ($[32.5,44.0]$), \textsc{SB-Idx-255} $[26.8,43.6]$ ($[28.4,41.0]$), \textsc{SB-Post-255} $[28.4,45.5]$ ($[29.9,42.4]$), \textsc{SB-Jump-QPT} $[-2.7,1.2]$ ($[-1.8,0.2]$), \textsc{SB-Idx-50-QPT} $[-1.3,0.7]$ ($[-0.8,0.2]$), and \textsc{SB-Idx-255-QPT} $[-1.5,0.2]$ ($[-1.1,-0.3]$)~\us. Paired 95\% CIs for binary64 minus \textsc{FXP-SB-Post-QPT}: \textsc{SB-Jump-QPT} $[0.8,4.5]$, \textsc{SB-Idx-50-QPT} $[1.4,4.9]$, \textsc{SB-Post-255-QPT} $[1.7,5.2]$~\us.
+\item \emph{64~states, $L=256$ flagless, rank~32 (12-contrast Bonferroni, unadjusted 95\% in parentheses):} A* $[503.7,766.9]$ ($[542.9,687.7]$), \textsc{A*-FP-$\mu^{(1)}$} $[189.2,307.2]$ ($[210.1,278.1]$), \textsc{A*-FP-$\mu^{(2)}$} $[126.3,227.4]$ ($[144.7,202.9]$), \textsc{A*-FP-QPT} $[0.5,11.6]$ ($[1.9,9.2]$), \textsc{Post-255} $[42.7,92.8]$ ($[49.0,88.4]$), \textsc{SB-Jump} $[54.6,97.5]$ ($[58.9,86.8]$), \textsc{SB-Idx-50} $[39.8,80.0]$ ($[43.7,69.8]$), \textsc{SB-Idx-255} $[22.4,64.7]$ ($[25.3,46.3]$), \textsc{SB-Post-255} $[22.9,65.5]$ ($[25.9,47.0]$), \textsc{SB-Jump-QPT} $[-0.1,4.9]$ ($[0.4,3.9]$), \textsc{SB-Idx-50-QPT} $[-1.4,3.2]$ ($[-1.0,2.1]$), and \textsc{SB-Idx-255-QPT} $[-0.7,0.4]$ ($[-0.5,0.2]$)~\us. Paired 95\% CI \textsc{A*-FP-QPT} minus flagless \textsc{FXP-SB-Post-QPT}: $[0.6,9.0]$~\us.
 \end{itemize}
 No assumption of independent repeated timings is made, and there is no cross-host replication.
 
@@ -90,7 +90,7 @@ Every binary64 arm is verified for bit-exact equality of decoded words, acceptan
 
 \begin{table}[ht]\centering\caption{Correct/wrong deliveries converted to erasures by a strict second-match margin threshold.}\label{tab:mar}\input{mar}\end{table}
 
-\noindent\textbf{7-bit-LLR \texttt{int16} quantization and non-overflow bound.} Inputs are quantized via $q=\operatorname{clip}_{[-63,63]}(\operatorname{round}(16y))$ (step $1/16$, clipping at $\pm3.9375$, assuming AGC-normalized unit-amplitude BPSK). With $|q|\le63$, branch metrics lie in $[-126,+126]$ (width~252). Because any two reachable 64-state ($m=6$) nodes share a common ancestor 6~stages earlier, the live path-metric spread never exceeds $6\times252=1512$. Subtracting $D_t(0)$ from live states ($<20{,}000$) every 32~stages bounds every live path metric and ACS candidate within $[-5544,+5544]$ ($1512+32\times126=5544\ll20{,}000$), keeps unreachable sentinels within $\mathrm{INF16}\pm126\in[27{,}874,28{,}126]\subset(20{,}000,32{,}767)$, and bounds every losing gap by $|l-r|\le1512+252=1764$; hence signed \texttt{int16} ACS never saturates or wraps.
+\noindent\textbf{\textsc{BFP-i16} quantization and non-overflow bound.} Inputs are quantized via $q_i=\operatorname{clip}_{[-63,63]}(\operatorname{round}(2^{e_{\rm blk}}y_i))$ with dyadic block exponent $e_{\rm blk}=\operatorname{clip}_{[-950,950]}(4-\lfloor\log_2(\bar m\sqrt{2})\rfloor)$, $\bar m=\frac{1}{2L}\sum_i|y_i|$, giving exact $16y$ on nominal AWGN and exact 0.0 dyadic cost homogeneity error across $\alpha=2^{\pm830}$. With $|q_i|\le63$, branch metrics lie in $[-126,+126]$ (width~252). Because any two reachable 64-state ($m=6$) nodes share a common ancestor 6~stages earlier, the live path-metric spread never exceeds $6\times252=1512$. Subtracting $D_t(0)$ from live states ($<20{,}000$) every 32~stages bounds every live path metric and ACS candidate within $[-5544,+5544]$ ($1512+32\times126=5544\ll20{,}000$), keeps unreachable sentinels within $\mathrm{INF16}\pm126\in[27{,}874,28{,}126]\subset(20{,}000,32{,}767)$, and bounds every losing gap by $|l-r|\le1512+252=1764$; hence signed \texttt{int16} ACS never saturates or wraps.
 
 \medskip\noindent\textbf{SNR sweep, McNemar non-inferiority, and UER certificates.} Using \texttt{run\_v57\_experiments.py} on the 64-state $L=126$ code ($R_{\rm eff}=104/252=0.4127$), we sweep true $E_b/N_0\in\{1.0,1.5,\dots,4.5\}$~dB across 655,360 paired Gaussian realizations. Table~\ref{tab:mcn} reports paired discordant counts ($n_{01}$: binary64 succeeded, 7-bit-LLR \texttt{int16} failed; $n_{10}$: vice versa), exact two-sided McNemar $p$-values, one-sided 95\% non-inferiority upper bounds on $\Delta\mathrm{FER}=\mathrm{FER}_{\rm i16}-\mathrm{FER}_{\rm f64}$ (exact Clopper--Pearson $-\ln(0.05)/N$ when $n_{01}=n_{10}=0$: $+2.29\times10^{-5}$ per 131,072-word point and $+7.62\times10^{-6}$ pooled across 393,216 words at $\ge3.5$~dB), and side-by-side FER/UER counts for Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) and 4-bit Quotient ($\eta_{\pi_1}\le5.32$) certificates. Latency in Fig.~4(b) averages three randomized sweeps over the first 4096 words/SNR at rank~32.
 
@@ -107,9 +107,9 @@ Pooled & 655,360 & 4045 & 4001 & $(85,129)$ & 0.003 & $-3.04\times10^{-5}$ & 72 
 \end{tabular}
 \end{table}
 
-\noindent\textbf{Cor.~3 Jensen-AVX2 Prop.~9 timing, $\pm2$~dB mismatch, external $L_{\rm list}$-SLVD, and Cor.~2 quotient Pareto.} Across all 6799 fallback frames at 1.5~dB ($N=16{,}384$; \texttt{v60\_innovations.npz}), our register-only Jensen-AVX2 kernel (\texttt{go60\_forney\_avx2}) achieves \textbf{0/6799} admissibility violations vs.\ scalar binary64 C (\texttt{go59\_forney}) with median slack $+0.027$/$+0.014$~nats (max $+0.092$/$+0.075$), cutting single-call fallback latency \textbf{35.5$\times$} for $\Lambda_{\rm conv}$ (189.5 to \textbf{5.34~\us{}}; $\le0.022$~\us{} amortized at 4.0~dB) and \textbf{31.8$\times$} for $\Lambda_{\pi_1}$ (2320.4 to \textbf{72.93~\us{}}; $\le0.31$~\us{} amortized at 4.0~dB) while keeping identical UER (1.5~dB FER/UER: SC 1378/7 vs.\ 1359/7; Q16 1261/6 vs.\ 1247/6). Table~\ref{tab:ext} reports the $\pm2$~dB mismatch audit (\texttt{v59\_forney\_ext.npz}), external $L_{\rm list}$-SLVD benchmark, and the Corollary~2 quotient bit-width/dimension Pareto frontier across $L\in\{126,256\}$.
+\noindent\textbf{Cor.~3 \texttt{FE\_UPWARD} Prop.~9 timing, $\pm2$~dB mismatch, external $L_{\rm list}$-SLVD, Cor.~2 \textsc{Nib17} Pareto, wireless channels, and end-to-end 2D-SIMD TBCC.} Across all 6799 fallback frames at 1.5~dB plus 1492 high-SNR (1.0--30.0~dB) and adversarial 20~dB burst frames (\texttt{v61\_innovations.npz}), our candidate-shifted \texttt{FE\_UPWARD} Jensen-AVX2 kernel (\texttt{go61\_forney\_avx2}) achieves \textbf{0 violations} vs.\ exact scalar binary64 C (\texttt{go59\_forney}: 165.2/2017.0~\us{}): 16-knot runs in \textbf{6.76/58.56~\us{}} ($24.5\times$/$34.4\times$; median slack $+0.027$/$+0.014$, max $+0.092$/$+0.074$~nats; 1.5~dB FER/UER SC 1378/7 vs.\ 1359/7, Q16 1260/6 vs.\ 1247/6), while 8-knot reaches \textbf{4.69/31.06~\us{}} (\textbf{35.2$\times$/64.9$\times$}; Q16 FER/UER 1310/6 still strictly beating exact SC 1359/7). Tables~\ref{tab:ext}--\ref{tab:ch_tbcc} report the $\pm2$~dB mismatch audit, external $L_{\rm list}$-SLVD, Cor.~2 \textsc{Nib17} quotient Pareto, real-world wireless channel validation (\textsc{BFP-i16} vs.\ static $16y$), and end-to-end 2D-SIMD zero-tail TBCC vs.\ zero-terminated decoding.
 
-\begin{table}[ht]\centering\caption{Top-left: Prop.~9 $\pm2$~dB SNR-mismatch audit (FER/UER at 1.5~dB, $N=16{,}384$, raw 870/16; 2.5~dB, $N=32{,}768$, raw 29/0). Top-right: External exact $L_{\rm list}$-SLVD vs.\ rank-32 \textsc{SB-Post-255-QPT} ($N=8192$/pt; FER/UER, p99~\us). Bottom: Cor.~2 quotient bit-width/dimension Pareto on best-first \textsc{A*-FP} (64~states, $r=32$, 100\% bit-exact).}\label{tab:ext}\footnotesize\setlength{\tabcolsep}{3.4pt}
+\begin{table}[!ht]\centering\caption{Top-left: Prop.~9 $\pm2$~dB SNR-mismatch audit (FER/UER at 1.5~dB, $N=16{,}384$, raw 870/16; 2.5~dB, $N=32{,}768$, raw 29/0). Top-right: External exact $L_{\rm list}$-SLVD vs.\ rank-32 \textsc{SB-Post-255-QPT} ($N=8192$/pt; FER/UER, p99~\us). Bottom: Cor.~2 exact 15-level \textsc{Nib17} quotient Pareto on \textsc{A*-FP} (64~states, $r=32$, 100\% bit-exact).}\label{tab:ext}\footnotesize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{3.0pt}
 \begin{tabular}{rrrrr}\toprule
 $\Delta_{\rm est}$ & \multicolumn{2}{c}{1.5~dB} & \multicolumn{2}{c}{2.5~dB}\\
 (dB) & SC & Q16 & SC & Q16\\\midrule
@@ -118,65 +118,91 @@ $-1.0$ & 1223/7 & 1214/7 & 85/0 & 72/0\\
 $0.0$  & 1359/7 & 1247/6 & 175/0 & 116/0\\
 $+1.0$ & 1753/5 & 1460/6 & 314/0 & 189/0\\
 $+2.0$ & 2311/5 & 1715/4 & 586/0 & 261/0\\\bottomrule
-\end{tabular}\hspace{1.0em}
+\end{tabular}\hspace{0.8em}
 \begin{tabular}{lrrr}\toprule
 Decoder ($N{=}8192$) & 1.5~dB & 2.0~dB & 2.5~dB\\\midrule
 SLVD ($L_{\rm list}{=}16$) & 1462/0 & 535/0 & 104/0\\
-SLVD ($L_{\rm list}{=}32$) & 1153/1 (77.6) & 369/0 (67.4) & 59/0 (35.9)\\
-SLVD ($L_{\rm list}{=}64$) & 938/1 (142.4) & 246/0 (104.1) & 38/0 (30.3)\\
-SLVD ($L_{\rm list}{=}128$) & 726/2 (265.0) & 173/0 (159.5) & 24/0 (48.1)\\
+SLVD ($L_{\rm list}{=}32$) & 1153/1 (50.1) & 369/0 (45.5) & 59/0 (29.0)\\
+SLVD ($L_{\rm list}{=}64$) & 938/1 (109.3) & 246/0 (73.6) & 38/0 (34.1)\\
+SLVD ($L_{\rm list}{=}128$) & 726/2 (175.0) & 173/0 (116.0) & 24/0 (31.8)\\
 SLVD ($L_{\rm list}{=}256$) & 554/2 & 125/1 & 14/0\\
-\textbf{Rank-32 QPT} & \textbf{410}/5 (\textbf{52.6}) & \textbf{76}/5 (\textbf{47.4}) & \textbf{9}/0 (\textbf{27.2})\\\bottomrule
-\end{tabular}\\[6pt]
+\textbf{Rank-32 QPT} & \textbf{410}/5 (\textbf{33.4}) & \textbf{76}/5 (\textbf{29.5}) & \textbf{9}/0 (\textbf{25.9})\\\bottomrule
+\end{tabular}\\[5pt]
 \begin{tabular}{lrrrrrrr}\toprule
 Quotient architecture ($r{=}32$) & $L$ & Med. & WM-p99 & Max & KiB & Nodes & Edges\\\midrule
-\textbf{Dual-QPT-16$\times$2 (8-bit, 8 CRC bits)} & 126 & 18.0 & \textbf{41.0} & 80.8 & 203.0 & 252 & 4,472\\
-Dual-QPT-Nib (4-bit stored, 5$\times$ comp.) & 126 & 18.8 & 47.1 & 107.1 & \textbf{163.0} & 296 & 5,451\\
-Quad-QPT-Nib (all 16 CRC bits, 4-bit) & 126 & 24.5 & 47.5 & 68.8 & 211.1 & 174 & 3,229\\
-Quad-QPT-8b (all 16 CRC bits, 8-bit) & 126 & 22.3 & 42.4 & \textbf{61.9} & 314.8 & \textbf{142} & \textbf{2,858}\\\midrule
-Dual-QPT-16$\times$2 (8-bit, 8 CRC bits) & 256 & 37.8 & 94.0 & 176.7 & 432.0 & 409 & 16,651\\
-Dual-QPT-Nib (4-bit stored, 5$\times$ comp.) & 256 & 41.5 & 100.9 & \textbf{161.9} & \textbf{319.0} & 487 & 19,682\\
-Quad-QPT-Nib (all 16 CRC bits, 4-bit) & 256 & 52.4 & 107.9 & 182.5 & 439.6 & 282 & 11,510\\
-Quad-QPT-8b (all 16 CRC bits, 8-bit) & 256 & 47.2 & \textbf{88.4} & 214.4 & 665.6 & \textbf{230} & \textbf{8,977}\\\bottomrule
+\textbf{Dual-QPT-16$\times$2 (8-bit, 8 CRC bits)} & 126 & 17.8 & 34.2 & \textbf{58.7} & 203.0 & 252 & 4,472\\
+Dual-QPT-Nib17 (4-bit, 5$\times$ comp.) & 126 & 18.9 & 38.2 & 69.9 & \textbf{163.0} & 302 & 5,558\\
+Quad-QPT-Nib17 (all 16 CRC bits, 4-bit) & 126 & 25.2 & 38.0 & 69.8 & 211.1 & 173 & 3,233\\
+Quad-QPT-8b (all 16 CRC bits, 8-bit) & 126 & 22.4 & \textbf{33.4} & 66.1 & 314.8 & \textbf{142} & \textbf{2,858}\\\midrule
+Dual-QPT-16$\times$2 (8-bit, 8 CRC bits) & 256 & 36.9 & 69.4 & 131.0 & 432.0 & 409 & 16,651\\
+Dual-QPT-Nib17 (4-bit, 5$\times$ comp.) & 256 & 40.4 & 79.0 & 165.4 & \textbf{319.0} & 484 & 19,529\\
+Quad-QPT-Nib17 (all 16 CRC bits, 4-bit) & 256 & 52.9 & 80.0 & 130.7 & 439.6 & 282 & 11,208\\
+Quad-QPT-8b (all 16 CRC bits, 8-bit) & 256 & 47.0 & \textbf{67.1} & \textbf{108.6} & 665.6 & \textbf{230} & \textbf{8,977}\\\bottomrule
 \end{tabular}
 \end{table}
 
-\newpage
-\section{Historical Controls, File Map, and 64-State Summary}
-\noindent\textbf{Historical observations and selector.} Earlier Windows replay measurements (1607 Rapid and 1609 Mixed final calls per sweep over 12 sweeps, 579 recoverable words/sweep) and the historical input-energy selector (4.22\%, 2.03\% and 4.87\% process savings over regeneration on a mixed sample) are retained solely for continuity; unlike that input-energy selector, all 25 binary64 decoders evaluated here obey exact Proposition~6 homogeneity.
+\begin{table}[!t]\centering\caption{Left: Wireless channel FER ($N=8192$/case, $r=32$): binary64 vs.\ static $16y$ vs.\ dyadic \textsc{BFP-i16}. Right: End-to-end 2D-SIMD zero-tail TBCC ($L=120, R=0.4333$) vs.\ zero-terminated ($L=126, R=0.4127$) at identical $E_b/N_0$ ($N=4096$/pt, $r=32$; scan 11.4--13.1~\us).}\label{tab:ch_tbcc}\footnotesize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{lrrr}\toprule
+Channel ($N{=}8192$) & f64 & Static16 & \textbf{BFP-i16}\\\midrule
+AWGN 1.5~dB (0~dB) & 4.99\% & 4.85\% & \textbf{4.85\%}\\
+AWGN ($-20$~dB AGC) & 4.99\% & 6.27\% & \textbf{4.83\%}\\
+AWGN ($+12$~dB AGC) & 4.99\% & 11.77\% & \textbf{4.85\%}\\
+AWGN ($+20$~dB AGC) & 4.99\% & 38.23\% & \textbf{4.90\%}\\
+Rayleigh 3.0~dB & 5.86\% & 8.70\% & \textbf{5.75\%}\\
+Rayleigh 3.5~dB & 1.29\% & 3.09\% & \textbf{1.22\%}\\
+16-QAM 3.5~dB & 5.76\% & 7.46\% & \textbf{5.59\%}\\
+16-QAM 4.0~dB & 1.31\% & 2.03\% & \textbf{1.34\%}\\\bottomrule
+\end{tabular}\hspace{0.4em}
+\begin{tabular}{rrrrrrr}\toprule
+$E_b/N_0$ & TBCC FER & ZT FER & TBCC & ZT & Wraps\\
+(dB) & (UER) & (UER) & Mean/p99 & Mean/p99 & surv$\to$srch\\\midrule
+1.5 & \textbf{2.81\%} (4) & 5.54\% (5) & 33.2/375.1 & 7.6/31.0 & 12.6$\to$2.9\\
+2.0 & \textbf{0.46\%} (0) & 1.12\% (0) & 16.3/149.4 & 4.2/26.0 & 8.8$\to$1.3\\
+2.5 & \textbf{0.07\%} (0) & 0.12\% (0) & 9.7/49.8 & 2.9/23.7 & 5.5$\to$0.6\\
+3.0 & 0.02\% (0) & 0.00\% (0) & 6.6/33.5 & 2.4/5.4 & 2.9$\to$0.2\\
+3.5 & 0.00\% (0) & 0.00\% (0) & 5.5/32.2 & 2.4/5.1 & 1.6$\to$0.1\\
+4.0 & 0.00\% (0) & 0.00\% (0) & 4.9/19.9 & 2.3/3.4 & 0.7$\to$0.1\\\bottomrule
+\end{tabular}
+\end{table}
 
-\begin{center}\footnotesize\setlength{\tabcolsep}{4.5pt}
+\section{Historical Controls, File Map, and 64-State Summary}
+\noindent\textbf{Historical observations and selector.} Earlier Windows replay measurements (1607 Rapid and 1609 Mixed final calls per sweep over 12 sweeps, 579 recoverable words/sweep) and the historical input-energy selector (4.22\%, 2.03\% and 4.87\% process savings over regeneration on a mixed sample) are retained solely for continuity; unlike that input-energy selector, all 25 binary64 decoders and \textsc{BFP-i16} evaluated here obey exact Proposition~6 dyadic homogeneity.
+
+\begin{center}\scriptsize\setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{ll}\toprule
 Reproduction entry&Scope\\\midrule
-\texttt{bench\_v57.c}&25 binary64 arms, \textsc{Dual/Quad-QPT}, \texttt{int16} FXP/\textsc{Nib}, $L{=}256$, TBCC, AVX2 Forney, SLVD\\
-\texttt{run\_v57\_experiments.py}&3-process 25-method+FXP, $L{=}256$, $2^{\pm830}/10^{\pm250}$, SNR/McNemar, TBCC, \texttt{ext}, \texttt{v60}\\
+\texttt{bench\_v57.c}&25 binary64 arms, \textsc{Dual/Quad-QPT}, \textsc{BFP-i16}/\textsc{Nib17} ($L{\le}256$), 2D-SIMD TBCC, \texttt{FE\_UPWARD} Forney, SLVD\\
+\texttt{run\_v57\_experiments.py}&3-process 25-method+\textsc{BFP-i16}, $L{=}256$, $2^{\pm830}/10^{\pm250}$, SNR/McNemar, TBCC, \texttt{ext}, \texttt{v61}\\
 \texttt{gen\_tables\_and\_figs\_v57.py}&Bonferroni bootstrap, main Tables II--V, Figs. 3--4 and supplement tables\\
 \texttt{margin.ps1}, \texttt{forest.py}&Second-match and structural audits\\\bottomrule
 \end{tabular}
 \end{center}
 
-\medskip\noindent\textbf{Pooled vs.\ word-median 64-state summary (rank~32, $L=126$).} The paired CIs in Section~VII concern the word-median p99 column below (which suppresses single-call OS interrupts by taking each word's median across 12 randomized calls):
+\smallskip\noindent\textbf{Pooled vs.\ word-median 64-state summary (rank~32, $L=126$ and flagless $L=256$).} The paired CIs in Section~VII concern the word-median p99 column below (suppressing single-call OS interrupts via each word's median across 12 randomized same-session calls):
 
-\begin{center}\small
+\begin{center}\footnotesize\renewcommand{\arraystretch}{0.88}
 \begin{tabular}{lrrrr}\toprule
 64 states, $L=126$, rank 32&Median (\us)&Pooled p99 (\us)&Word-med.\ p99 (\us)&Word-med.\ max (\us)\\\midrule
-A* &12.9&492.2&417.07&1311.2\\
-A*-FP &12.7&403.6&327.08&1030.2\\
-A*-FP-$\mu^{(1)}$ &15.8&201.5&160.78&391.9\\
-A*-FP-$\mu^{(2)}$ &18.5&175.5&127.60&317.1\\
-\textbf{A*-FP-QPT (Thm.\ 2)} &18.1&58.7&39.70&67.3\\
-Lazy-SLVD &13.8&698.6&561.60&1468.8\\
-Post-255 (1021~B) &17.7&154.7&107.13&362.6\\
-SB-Jump &13.0&129.0&92.38&223.6\\
-SB-Idx-50 (1012~B) &14.2&121.0&90.66&309.6\\
-SB-Idx-255 (3062~B) &15.5&124.4&82.03&174.1\\
-SB-Post-255 (1021~B) &15.8&123.3&88.06&210.3\\
-SB-Jump-QPT &12.9&68.1&49.00&89.8\\
-SB-Idx-50-QPT (1012~B) &14.4&69.0&51.05&73.2\\
-SB-Idx-255-QPT (3062~B) &14.9&69.4&50.05&65.6\\
-\textbf{SB-Post-255-QPT (1021~B)} &15.5&70.0&51.08&93.4\\
-\textbf{FXP-SB-Post-QPT (\texttt{i16}, 150.5~KiB)} &14.5&65.4&46.89&76.5\\
-\textbf{FXP-SB-Post-Nib (\texttt{i16}, 98.0~KiB)} &14.5&74.5&54.26&90.0\\\bottomrule
+A* &10.3&373.7&340.20&906.4\\
+A*-FP &9.7&302.4&268.88&762.6\\
+A*-FP-$\mu^{(1)}$ &10.5&156.5&136.86&360.9\\
+A*-FP-$\mu^{(2)}$ &15.1&131.5&114.80&281.4\\
+\textbf{A*-FP-QPT (Thm.\ 2)} &17.6&41.2&33.69&58.6\\
+Lazy-SLVD &10.8&535.4&458.40&1223.7\\
+Post-255 (1021~B) &14.9&107.1&95.66&248.8\\
+SB-Jump &12.9&93.1&81.23&183.6\\
+SB-Idx-50 (1012~B) &13.9&89.3&77.20&181.4\\
+SB-Idx-255 (3062~B) &14.6&84.2&72.83&168.2\\
+SB-Post-255 (1021~B) &14.8&86.8&74.51&169.4\\
+SB-Jump-QPT &12.8&43.8&38.41&55.8\\
+SB-Idx-50-QPT (1012~B) &14.0&44.8&38.64&56.5\\
+SB-Idx-255-QPT (3062~B) &14.4&48.6&38.48&56.8\\
+\textbf{SB-Post-255-QPT (1021~B)} &14.9&47.3&39.08&58.1\\
+\textbf{FXP-SB-Post-QPT (\textsc{BFP-i16}, 150.5~KiB)} &13.7&43.1&35.18&50.8\\
+\textbf{FXP-SB-Post-Nib17 (4b, 98.0~KiB)} &14.0&49.3&41.16&64.2\\\midrule
+\textbf{Flagless $L{=}256$: SB-Post-255-QPT (422.1~KiB)} &44.2&110.0&65.50&96.0\\
+\textbf{Flagless $L{=}256$: FXP-SB-Post-QPT (322.7~KiB)} &43.0&106.9&66.29&107.8\\
+\textbf{Flagless $L{=}256$: FXP-SB-Post-Nib17 (205.2~KiB)} &47.0&125.5&79.23&151.5\\\bottomrule
 \end{tabular}
 \end{center}
 \end{document}

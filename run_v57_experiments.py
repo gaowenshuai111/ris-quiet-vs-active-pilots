@@ -152,11 +152,12 @@ def load_fxp_nib(dll_name):
     fn.restype = None
     return fn
 
-def run_fxp_for_y(y, u, H, L, rep):
-    fxp_w = load_fxp('w57_6.dll'); fxp_z = load_fxp('z57_6.dll')
-    nib_w = load_fxp_nib('w57_6.dll'); nib_z = load_fxp_nib('z57_6.dll')
-    rng = np.random.default_rng(6000 + rep)
-    for B in (32, 16):
+def run_fxp_for_y(y, u, H, L, rep, dll_tag='6', ranks=(32, 16), out_prefix='v57_fxp'):
+    fxp_w = load_fxp(f'w57_{dll_tag}.dll'); fxp_z = load_fxp(f'z57_{dll_tag}.dll')
+    nib_w = load_fxp_nib(f'w57_{dll_tag}.dll'); nib_z = load_fxp_nib(f'z57_{dll_tag}.dll')
+    rng = np.random.default_rng(6000 + rep + L)
+    k_info = L - 22
+    for B in ranks:
         ftimes = np.zeros((4, 3, len(y)))
         ref_fo = ref_fc = None
         for sw in range(-1, 4):
@@ -166,11 +167,11 @@ def run_fxp_for_y(y, u, H, L, rep):
                 else:
                     fo, fc, fst = call_fxp(nib_w, H, y, B, 1, L)
                 okf = np.isfinite(fc)
-                assert not fo[okf, 120:].any()
-                assert np.array_equal(crc(fo[okf, :104].astype(np.int64), 16),
-                                      fo[okf, 104:120].astype(np.int64) @ (1 << np.arange(15, -1, -1)))
+                assert not fo[okf, L - 6:].any()
+                assert np.array_equal(crc(fo[okf, :k_info].astype(np.int64), 16),
+                                      fo[okf, k_info:k_info+16].astype(np.int64) @ (1 << np.arange(15, -1, -1)))
                 if ref_fo is None: ref_fo, ref_fc = fo.copy(), fc.copy()
-                else: assert np.array_equal(fo, ref_fo) and np.array_equal(fc, ref_fc), ('FXP exactness', B, mode)
+                else: assert np.array_equal(fo, ref_fo) and np.array_equal(fc, ref_fc), ('FXP exactness', L, B, mode)
                 if sw >= 0: ftimes[sw, mode] = fst[:, 0]
         fmeas = np.zeros((3, len(y), 3))
         if rep == 1:
@@ -180,7 +181,19 @@ def run_fxp_for_y(y, u, H, L, rep):
                 fo, fc, fst = call_fxp(fn, H, y, B, pq, L)
                 assert np.array_equal(fo, ref_fo) and np.array_equal(fc, ref_fc)
                 fmeas[mode] = fst[:, 1:4]
-        np.savez_compressed(out_data_path(f'v57_fxp_r{B}_rep{rep}.npz'),
+            if L == 126 and B == 32:
+                # Verify exact dyadic scale invariance & degree-1 cost homogeneity of BFP-i16 at 2^{\pm 830}!
+                for sc in (2.0**-830, 2.0**830):
+                    ys = np.ascontiguousarray(y[:256] * sc)
+                    os_, cs_, _ = call_fxp(fxp_w, H, ys, B, 1, L)
+                    fin = np.isfinite(cs_)
+                    assert np.array_equal(fin, np.isfinite(ref_fc[:256]))
+                    assert np.array_equal(os_[fin], ref_fo[:256][fin])
+                    nz = fin & (ref_fc[:256] > 0)
+                    assert float(np.max(np.abs(cs_[nz] / (ref_fc[:256][nz] * sc) - 1.0))) == 0.0
+                print('  [Verified] BFP-i16 exact dyadic scale invariance & 0.0 cost homogeneity error at 2^{\pm 830}!', flush=True)
+        fname = f'{out_prefix}_r{B}_rep{rep}.npz' if L == 126 else f'{out_prefix}256_rep{rep}.npz'
+        np.savez_compressed(out_data_path(fname),
                             times=ftimes, meas=fmeas, out=ref_fo, cost=ref_fc, u=u)
 
 def run_rep_fxp(rep):
@@ -190,8 +203,13 @@ def run_rep_fxp(rep):
     sigma = np.random.default_rng(seed + 100).choice([0.85, 1.0, 1.15], (2048, 1))
     y, u = sim(seed, sigma, 6, L, n=2048, r=16)
     H = make_H(6, L, 16)
-    run_fxp_for_y(y, u, H, L, rep)
-    print(f'[Rep {rep}] 3-mode int16 FXP (Tie-Safe B8 + 4b DualNib) done in {time.time() - t0:.1f}s', flush=True)
+    run_fxp_for_y(y, u, H, L, rep, dll_tag='6', ranks=(32, 16))
+    L2 = 256; seed2 = 540256
+    sigma2 = np.random.default_rng(seed2 + 100).choice([0.85, 1.0, 1.15], (2048, 1))
+    y2, u2 = sim(seed2, sigma2, 6, L2, n=2048, r=16)
+    H2 = make_H(6, L2, 16)
+    run_fxp_for_y(y2, u2, H2, L2, rep, dll_tag='256', ranks=(32,))
+    print(f'[Rep {rep}] Rev61 BFP-i16 FXP (L=126 r=16/32 + Flagless L=256 r=32, 8b & 15-lvl Nib) done in {time.time() - t0:.1f}s', flush=True)
 
 def run_rep_256(rep):
     assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
@@ -229,7 +247,8 @@ def run_rep_256(rep):
     np.savez_compressed(out_data_path(f'v57_L256_rep{rep}.npz'),
                         times=times, meas=meas, out=ref_o, cost=ref_c, u=u,
                         methods=sub_methods, labels=sub_labels)
-    print(f'[Rep {rep}] L=256 Flagless 16-method benchmark done in {time.time() - t0:.1f}s', flush=True)
+    run_fxp_for_y(y, u, H, L, rep, dll_tag='256', ranks=(32,))
+    print(f'[Rep {rep}] L=256 Flagless 16-method + BFP-i16 FXP256 benchmark done in {time.time() - t0:.1f}s', flush=True)
 
 def compute_logZ_ex(y, sig):
     N = len(y); S = 64
@@ -399,42 +418,79 @@ def run_snr_sweep():
                         lat_p99=lat_p99, crc_fail_rate=crc_fail_rate)
     print(f'[SNR Sweep] Completed in {time.time() - t0:.1f}s', flush=True)
 
+def make_H_tb(L_tb=120, r=16):
+    k_info = L_tb - r
+    a0 = crc(np.zeros((1, k_info), dtype=np.int64), r)[0]
+    h = np.r_[crc(np.eye(k_info, dtype=np.int64), r) ^ a0, 1 << np.arange(r - 1, -1, -1), a0].astype(np.uint16)
+    v = np.zeros(1 << r, dtype=np.uint16)
+    for i in range(r): v[1 << i:2 << i] = v[:1 << i] ^ h[i]
+    assert len(np.unique(v)) == len(v)
+    return np.argsort(v)[h].astype(np.uint16)
+
 def run_tbcc():
     assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
-    tb = c.CDLL('./w57_6.dll').go57_tbcc
-    tb.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_void_p]
-    tb.restype = None
-    # 64-state rate-1/2 zero-tail TBCC: L=120, K_info=104, CRC-16, 0 tail bits (R_eff = 104/240 = 0.4333)
-    L_tb = 120; R_tb = 104.0 / 240.0
-    a0 = crc(np.zeros((1, 104), dtype=np.int64), 16)[0]
-    H_tb = np.r_[crc(np.eye(104, dtype=np.int64), 16) ^ a0, 1 << np.arange(15, -1, -1), a0].astype(np.uint16)
-    ebn0_tb = np.array([1.5, 2.0, 2.5, 3.0, 4.0])
-    stats_tb = np.zeros((len(ebn0_tb), 4))
+    t0 = time.time()
+    dll = c.CDLL('./w57_6.dll')
+    fn_tb = dll.go61_tbcc_e2e
+    fn_tb.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p]
+    fn_tb.restype = None
+    fn_zt = load_fxp('w57_6.dll')
+    # 64-state rate-1/2 zero-tail TBCC (L=120, K=104, CRC-16, R=0.4333) vs zero-terminated (L=126, K=104, R=0.4127)
+    L_tb = 120; R_tb = 104.0 / 240.0; R_zt = 104.0 / 252.0
+    H_tb = make_H_tb(L_tb, 16); H_zt = make_H(6, 126, 16)
+    ebn0_tb = np.array([1.5, 2.0, 2.5, 3.0, 3.5, 4.0])
+    ranks = np.array([16, 32])
+    N = 4096
+    # tb_res: [2 ranks, 6 snrs, 10=(fer, uer, mean_us, p99_us, wava_pass, ml_pass, scan_us, surv_wraps, srch_wraps, qpt_builds)]
+    tb_res = np.zeros((2, len(ebn0_tb), 10), dtype=np.float64)
+    # zt_res: [2 ranks, 6 snrs, 4=(fer, uer, mean_us, p99_us)]
+    zt_res = np.zeros((2, len(ebn0_tb), 4), dtype=np.float64)
     for si, eb in enumerate(ebn0_tb):
-        sig = np.sqrt(1.0 / (2.0 * R_tb * (10.0 ** (eb / 10.0))))
-        g = np.random.default_rng(88000 + si * 100)
-        n = 2048
-        x = g.integers(2, size=(n, 104), dtype=np.int64)
+        sig_tb = float(np.sqrt(1.0 / (2.0 * R_tb * (10.0 ** (eb / 10.0)))))
+        g = np.random.default_rng(880000 + si * 100)
+        x = g.integers(2, size=(N, 104), dtype=np.int64)
         cv = crc(x, 16)
-        u = np.c_[x, (cv[:, None] >> np.arange(15, -1, -1)) & 1].astype(np.int64)
-        # Tail-biting initial state = last 6 bits of u (bits 114..119)
-        v = np.zeros(n, dtype=np.int64)
-        for k in range(6):
-            v = (v >> 1) + (u[:, L_tb - 6 + k] << 6)
+        u_tb = np.c_[x, (cv[:, None] >> np.arange(15, -1, -1)) & 1].astype(np.uint8)
+        v = np.zeros(N, dtype=np.int64)
+        for k in range(6): v = (v >> 1) + (u_tb[:, L_tb - 6 + k].astype(np.int64) << 6)
         z = []
-        for b in u.T:
-            v = (v >> 1) + (b << 6)
-            for pol in (0o133, 0o171):
-                z.append(1 - 2 * (np.bitwise_count(v & pol).astype(np.int64) & 1))
-        y = np.ascontiguousarray(np.array(z, dtype=np.float64).T + sig * g.standard_normal((n, 2 * L_tb)))
-        st = np.zeros(4, dtype=np.float64)
-        tb(y.ctypes.data, H_tb.ctypes.data, n, 32, st.ctypes.data) # warmup
-        tb(y.ctypes.data, H_tb.ctypes.data, n, 32, st.ctypes.data)
-        stats_tb[si] = st
-        pruned_pct = 100.0 * (1.0 - st[2] / 64.0) if st[2] > 0 else 100.0
-        print(f'  TBCC Eb/N0={eb:.1f} dB (N={n}): WAVA_T0={st[0]:.2f}us, WAVA_pass={100*st[3]:.2f}%, 64-wrap_scan={st[1]:.1f}us, surv_wraps={st[2]:.1f}/64 ({pruned_pct:.1f}% pruned)', flush=True)
-    np.savez_compressed(out_data_path('v57_tbcc.npz'), ebn0_db=ebn0_tb, R_eff=R_tb, stats=stats_tb)
-    print('[TBCC] Saved v57_tbcc.npz!', flush=True)
+        for b in u_tb.T:
+            v = (v >> 1) + (b.astype(np.int64) << 6)
+            for pol in (0o133, 0o171): z.append(1 - 2 * (np.bitwise_count(v & pol).astype(np.int64) & 1))
+        y_tb = np.ascontiguousarray(np.array(z, dtype=np.float64).T + sig_tb * g.standard_normal((N, 2 * L_tb)))
+
+        sig_zt = float(np.sqrt(1.0 / (2.0 * R_zt * (10.0 ** (eb / 10.0)))))
+        y_zt, u_zt = sim(890000 + si * 100, sig_zt, 6, 126, n=N, r=16)
+
+        for ri, rk in enumerate(ranks):
+            out_tb = np.zeros((N, L_tb), dtype=np.uint8); ok_tb = np.zeros(N, dtype=np.int32)
+            tm_tb = np.zeros(N); diag = np.zeros(6)
+            # Warmup + timed pass
+            fn_tb(y_tb.ctypes.data, H_tb.ctypes.data, 256, int(rk), 1, out_tb.ctypes.data, ok_tb.ctypes.data, tm_tb.ctypes.data, diag.ctypes.data)
+            fn_tb(y_tb.ctypes.data, H_tb.ctypes.data, N, int(rk), 1, out_tb.ctypes.data, ok_tb.ctypes.data, tm_tb.ctypes.data, diag.ctypes.data)
+            acc = ok_tb == 1
+            assert np.array_equal(crc(out_tb[acc, :104].astype(np.int64), 16),
+                                  out_tb[acc, 104:120].astype(np.int64) @ (1 << np.arange(15, -1, -1)))
+            if si == 0 and rk == 16:
+                # Assert 100% bit-exact equivalence of multi-wrap Dual-QPT vs QPT-free multi-wrap search on 512 words @ 1.5 dB!
+                o_ref = np.zeros((512, L_tb), dtype=np.uint8); ok_ref = np.zeros(512, dtype=np.int32)
+                t_ref = np.zeros(512); d_ref = np.zeros(6)
+                fn_tb(y_tb[:512].ctypes.data, H_tb.ctypes.data, 512, int(rk), 0, o_ref.ctypes.data, ok_ref.ctypes.data, t_ref.ctypes.data, d_ref.ctypes.data)
+                assert np.array_equal(ok_ref, ok_tb[:512]) and np.array_equal(o_ref[ok_ref==1], out_tb[:512][ok_ref==1]), "TBCC Dual-QPT mismatch!"
+                print('  [Verified] Multi-wrap TBCC Dual-QPT matches QPT-free multi-wrap search 100% bit-for-bit on 512 words @ 1.5 dB!', flush=True)
+            eq_tb = (out_tb == u_tb).all(1)
+            fer_tb = int((~(acc & eq_tb)).sum()); uer_tb = int((acc & ~eq_tb).sum())
+            tb_res[ri, si] = [fer_tb, uer_tb, tm_tb.mean(), np.percentile(tm_tb, 99), diag[0], diag[1], diag[2], diag[3], diag[4], diag[5]]
+
+            out_zt, c_zt, st_zt = call_fxp(fn_zt, H_zt, y_zt, int(rk), 1, 126) # warmup
+            out_zt, c_zt, st_zt = call_fxp(fn_zt, H_zt, y_zt, int(rk), 1, 126)
+            ok_zt = np.isfinite(c_zt); eq_zt = (out_zt == u_zt).all(1)
+            zt_res[ri, si] = [int((~(ok_zt & eq_zt)).sum()), int((ok_zt & ~eq_zt).sum()), st_zt[:, 0].mean(), np.percentile(st_zt[:, 0], 99)]
+            print(f'  TBCC r={rk} {eb:.1f}dB: FER={100*fer_tb/N:5.2f}%({fer_tb:3d}) UER={uer_tb} Mean={tm_tb.mean():4.1f}us p99={np.percentile(tm_tb,99):5.1f}us '
+                  f'[scan={diag[2]:.1f}us surv={diag[3]:.1f}->srch={diag[4]:.1f} qpt={diag[5]:.1f}] | '
+                  f'ZT FER={100*zt_res[ri,si,0]/N:5.2f}%({int(zt_res[ri,si,0]):3d}) Mean={zt_res[ri,si,2]:.1f}us p99={zt_res[ri,si,3]:.1f}us', flush=True)
+    np.savez_compressed(out_data_path('v57_tbcc.npz'), ebn0_db=ebn0_tb, ranks=ranks, N=N, R_tb=R_tb, R_zt=R_zt, tb_res=tb_res, zt_res=zt_res)
+    print(f'[TBCC E2E] Saved v57_tbcc.npz in {time.time() - t0:.1f}s!', flush=True)
 
 def run_forney_ext():
     assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
@@ -555,61 +611,96 @@ def run_forney_ext():
                         slvd_snrs=slvd_snrs, list_sizes=list_sizes, slvd_counts=slvd_counts, slvd_lat=slvd_lat)
     print(f'[Ext Audit] Saved v59_forney_ext.npz in {time.time() - t0:.1f}s!', flush=True)
 
-def run_v60_innovations():
+def run_v61_innovations():
     assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
     t0 = time.time()
     L = 126; R_eff = 104.0 / 252.0
     dll6 = c.CDLL('./w57_6.dll')
     go_w = load_go('w57_6.dll')
+    fxp_w = load_fxp('w57_6.dll')
     f_exact = dll6.go59_forney
-    f_avx2  = dll6.go60_forney_avx2
-    f_exact.argtypes = f_avx2.argtypes = [c.c_void_p, c.c_void_p, c.c_double, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
+    f_exact.argtypes = [c.c_void_p, c.c_void_p, c.c_double, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
+    f_avx2  = dll6.go61_forney_avx2
+    f_avx2.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, c.c_double, c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
     f_exact.restype = f_avx2.restype = None
     H = make_H(6, L, 16)
 
-    # 1. Verify Register-Only Jensen-Convex AVX2 Prop. 9 across ALL fallback frames at 1.5 dB (N=16384)!
+    # 1. Verify Candidate-Shifted FE_UPWARD Jensen-AVX2 Prop. 9 across ALL fallback frames @ 1.5 dB + high-SNR stress (1..30 dB)!
     sig15 = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (1.5 / 10.0))))
     y15, u15 = sim(651000, sig15, 6, L, n=16384, r=16)
     o32, c32, _ = call_go(go_w, H, 21, y15, 32, L)
     ok32 = np.isfinite(c32); eq32 = (o32 == u15).all(axis=1)
     fb = ok32 & (c32 > 0.0)
-    yf = np.ascontiguousarray(y15[fb]); nf = len(yf)
+    yf = np.ascontiguousarray(y15[fb]); uf = np.ascontiguousarray(o32[fb]); cf = c32[fb]; nf = len(yf)
     sc_ex = np.zeros(nf); q16_ex = np.zeros(nf); t_ex = np.zeros(2)
-    sc_av = np.zeros(nf); q16_av = np.zeros(nf); t_av = np.zeros(2)
-    # Exact scalar check on all nf fallback frames (takes ~12s) + 3-pass AVX2 timing on first 1024
     f_exact(yf.ctypes.data, H.ctypes.data, sig15, nf, sc_ex.ctypes.data, q16_ex.ctypes.data, t_ex.ctypes.data)
-    f_avx2(yf.ctypes.data, H.ctypes.data, sig15, nf, sc_av.ctypes.data, q16_av.ctypes.data, t_av.ctypes.data)
-    dsc = sc_av - sc_ex; dq = q16_av - q16_ex
-    viol_sc = int((dsc < 0.0).sum()); viol_q16 = int((dq < 0.0).sum())
-    assert viol_sc == 0 and viol_q16 == 0, (viol_sc, viol_q16, dsc.min(), dq.min())
-    # Check FER/UER on all 16,384 words at 1.5 dB (exact vs Jensen-AVX2)
+    eta_sc_ex = sc_ex + cf / (sig15 * sig15); eta_q_ex = q16_ex + cf / (sig15 * sig15)
+
     tau_sc = 16.0 * np.log(2.0) - 3.0; tau_q16 = 12.0 * np.log(2.0) - 3.0
-    def eval_fu(lz, tau):
-        s_all = np.full(len(y15), -1e9); s_all[fb] = lz + c32[fb] / (sig15 * sig15)
+    def eval_fu(eta_fb, tau):
+        s_all = np.full(len(y15), -1e9); s_all[fb] = eta_fb
         acc = ok32 & ((c32 == 0.0) | (s_all <= tau))
         return [int((~(acc & eq32)).sum()), int((acc & ~eq32).sum())]
-    fu_sc_ex = eval_fu(sc_ex, tau_sc); fu_sc_av = eval_fu(sc_av, tau_sc)
-    fu_q_ex  = eval_fu(q16_ex, tau_q16); fu_q_av  = eval_fu(q16_av, tau_q16)
-    # Clean paired timing (warmup + 5 passes on first 1024 fallback frames)
+    fu_sc_ex = eval_fu(eta_sc_ex, tau_sc); fu_q_ex = eval_fu(eta_q_ex, tau_q16)
+
+    # Check BOTH 16-knot (use8=0) and fast 8-knot (use8=1)
+    us_avx2 = np.zeros((2, 2)); slack_sc = np.zeros((2, 3)); slack_q16 = np.zeros((2, 3))
+    fu_sc_av = np.zeros((2, 2), dtype=np.int64); fu_q_av = np.zeros((2, 2), dtype=np.int64)
     n_t = min(1024, nf)
-    t_ex_runs = np.zeros((3, 2)); t_av_runs = np.zeros((5, 2))
+    t_ex_runs = np.zeros((3, 2))
     f_exact(yf[:n_t].ctypes.data, H.ctypes.data, sig15, n_t, sc_ex.ctypes.data, q16_ex.ctypes.data, t_ex.ctypes.data)
     for r in range(3):
         f_exact(yf[:n_t].ctypes.data, H.ctypes.data, sig15, n_t, sc_ex.ctypes.data, q16_ex.ctypes.data, t_ex.ctypes.data)
         t_ex_runs[r] = t_ex
-    f_avx2(yf[:n_t].ctypes.data, H.ctypes.data, sig15, n_t, sc_av.ctypes.data, q16_av.ctypes.data, t_av.ctypes.data)
-    for r in range(5):
-        f_avx2(yf[:n_t].ctypes.data, H.ctypes.data, sig15, n_t, sc_av.ctypes.data, q16_av.ctypes.data, t_av.ctypes.data)
-        t_av_runs[r] = t_av
     us_exact = np.median(t_ex_runs, axis=0)
-    us_avx2  = np.median(t_av_runs, axis=0)
-    print(f'[Jensen-AVX2 Prop.9] Verified {nf} fallbacks (0 violations! SC slack med={np.median(dsc):+.4f}/max={dsc.max():+.4f}; Q16 med={np.median(dq):+.4f}/max={dq.max():+.4f})', flush=True)
-    print(f'  Exact C: SC={us_exact[0]:.1f} us, Q16={us_exact[1]:.1f} us | Jensen-AVX2: SC={us_avx2[0]:.2f} us ({us_exact[0]/us_avx2[0]:.1f}x), Q16={us_avx2[1]:.2f} us ({us_exact[1]/us_avx2[1]:.1f}x)', flush=True)
-    print(f'  1.5dB FER/UER (N=16384): SC exact={fu_sc_ex} vs AVX2={fu_sc_av} | Q16 exact={fu_q_ex} vs AVX2={fu_q_av}', flush=True)
+    for use8 in (0, 1):
+        sc_av = np.zeros(nf); q16_av = np.zeros(nf); t_av = np.zeros(2)
+        f_avx2(yf.ctypes.data, uf.ctypes.data, H.ctypes.data, sig15, nf, use8, sc_av.ctypes.data, q16_av.ctypes.data, t_av.ctypes.data)
+        dsc = sc_av - eta_sc_ex; dq = q16_av - eta_q_ex
+        assert (dsc >= 0.0).all() and (dq >= 0.0).all(), (use8, dsc.min(), dq.min())
+        slack_sc[use8]  = [dsc.min(), np.median(dsc), dsc.max()]
+        slack_q16[use8] = [dq.min(),  np.median(dq),  dq.max()]
+        fu_sc_av[use8] = eval_fu(sc_av, tau_sc); fu_q_av[use8] = eval_fu(q16_av, tau_q16)
+        t_av_runs = np.zeros((5, 2))
+        f_avx2(yf[:n_t].ctypes.data, uf[:n_t].ctypes.data, H.ctypes.data, sig15, n_t, use8, sc_av.ctypes.data, q16_av.ctypes.data, t_av.ctypes.data)
+        for r in range(5):
+            f_avx2(yf[:n_t].ctypes.data, uf[:n_t].ctypes.data, H.ctypes.data, sig15, n_t, use8, sc_av.ctypes.data, q16_av.ctypes.data, t_av.ctypes.data)
+            t_av_runs[r] = t_av
+        us_avx2[use8] = np.median(t_av_runs, axis=0)
+        kn = '16-knot' if use8 == 0 else ' 8-knot'
+        print(f'[FE_UPWARD {kn}] {nf} fallbacks (0 viol!): SC={us_avx2[use8,0]:.2f}us ({us_exact[0]/us_avx2[use8,0]:.1f}x, med={slack_sc[use8,1]:+.4f}) FU={fu_sc_av[use8].tolist()} | '
+              f'Q16={us_avx2[use8,1]:.2f}us ({us_exact[1]/us_avx2[use8,1]:.1f}x, med={slack_q16[use8,1]:+.4f}) FU={fu_q_av[use8].tolist()}', flush=True)
 
-    # 2. Quotient Bit-Width & Dimension Pareto (L=126 & L=256, 64-state r=32, 4 randomized sweeps + measured!)
-    pareto_labels = ['Dual-QPT-16x2 (8b)', 'Dual-QPT-Nib (4b)', 'Quad-QPT-Nib (16b/4b)', 'Quad-QPT-8b (16b/8b)']
-    # shape [2 (L=126,L=256), 4 modes, 7=(med, p99, wm_p99, wm_max, KiB, nodes, edges)]
+    # High-SNR & adversarial burst zero-violation stress test (1.0 - 30.0 dB + 20 dB all-zero!)
+    stress_snrs = [1.0, 4.5, 10.0, 20.0, 30.0]
+    n_stress_checked = 0
+    for eb in stress_snrs:
+        sig = float(np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (eb / 10.0)))))
+        ys, _ = sim(710000 + int(eb * 10), sig, 6, L, n=256, r=16)
+        os_, cs_, _ = call_go(go_w, H, 21, ys, 32, L)
+        ok = np.isfinite(cs_)
+        yo = np.ascontiguousarray(ys[ok]); uo = np.ascontiguousarray(os_[ok]); co = cs_[ok]; no = len(yo)
+        s0 = np.zeros(no); q0 = np.zeros(no); tt = np.zeros(2)
+        s1 = np.zeros(no); q1 = np.zeros(no)
+        f_exact(yo.ctypes.data, H.ctypes.data, sig, no, s0.ctypes.data, q0.ctypes.data, tt.ctypes.data)
+        for use8 in (0, 1):
+            f_avx2(yo.ctypes.data, uo.ctypes.data, H.ctypes.data, sig, no, use8, s1.ctypes.data, q1.ctypes.data, tt.ctypes.data)
+            assert (s1 >= s0 + co / (sig * sig)).all() and (q1 >= q0 + co / (sig * sig)).all(), ('Stress viol', eb, use8)
+        n_stress_checked += no
+    # Adversarial 20 dB all-zero (where Rev60 violated 112/256!)
+    sig20 = float(np.sqrt(1.0 / (2.0 * R_eff * 100.0)))
+    y_z = np.ascontiguousarray(1.0 + sig20 * np.random.default_rng(999).standard_normal((256, 2 * L)), dtype=np.float64)
+    u_z = np.zeros((256, L), dtype=np.uint8)
+    s0 = np.zeros(256); q0 = np.zeros(256); s1 = np.zeros(256); q1 = np.zeros(256); tt = np.zeros(2)
+    f_exact(y_z.ctypes.data, H.ctypes.data, sig20, 256, s0.ctypes.data, q0.ctypes.data, tt.ctypes.data)
+    for use8 in (0, 1):
+        f_avx2(y_z.ctypes.data, u_z.ctypes.data, H.ctypes.data, sig20, 256, use8, s1.ctypes.data, q1.ctypes.data, tt.ctypes.data)
+        assert (s1 >= s0).all() and (q1 >= q0).all(), ('Adv20 viol', use8)
+    n_stress_checked += 256
+    print(f'  [Verified] FE_UPWARD Prop. 9 stress test: 0/{n_stress_checked} violations across 1.0-30.0 dB + 20 dB adversarial!', flush=True)
+
+    # 2. Upgraded Exact-15-Level (r*3856)>>16 Quotient Bit-Width & Dimension Pareto (L=126 & L=256)
+    pareto_labels = ['Dual-QPT-16x2 (8b)', 'Dual-QPT-Nib17 (4b)', 'Quad-QPT-Nib17 (16b/4b)', 'Quad-QPT-8b (16b/8b)']
     pareto_stats = np.zeros((2, 4, 7), dtype=np.float64)
     rng = np.random.default_rng(6060)
     for li, (Lx, seed, dt, dm) in enumerate([(126, 509006, 'w57_6.dll', 'z57_6.dll'), (256, 540256, 'w57_256.dll', 'z57_256.dll')]):
@@ -638,16 +729,64 @@ def run_v60_innovations():
                 st[:, 1].max() / 1024.0, st[:, 2].max(), st[:, 3].max()
             ]
             s = pareto_stats[li, mode]
-            print(f'  [Pareto L={Lx}] {pareto_labels[mode]:22s}: Med={s[0]:5.1f} WM-p99={s[2]:5.1f} Max={s[3]:5.1f} KiB={s[4]:5.1f} Nodes={int(s[5]):4d} Edges={int(s[6]):5d}', flush=True)
+            print(f'  [Pareto L={Lx}] {pareto_labels[mode]:24s}: Med={s[0]:5.1f} WM-p99={s[2]:5.1f} Max={s[3]:5.1f} KiB={s[4]:5.1f} Nodes={int(s[5]):4d} Edges={int(s[6]):5d}', flush=True)
 
-    np.savez_compressed(out_data_path('v60_innovations.npz'),
-                        n_fb_checked=nf, us_exact=us_exact, us_avx2=us_avx2,
-                        slack_sc=np.array([dsc.min(), np.median(dsc), dsc.max()]),
-                        slack_q16=np.array([dq.min(), np.median(dq), dq.max()]),
-                        fu_sc_ex=np.array(fu_sc_ex), fu_sc_av=np.array(fu_sc_av),
-                        fu_q_ex=np.array(fu_q_ex), fu_q_av=np.array(fu_q_av),
-                        pareto_labels=pareto_labels, pareto_stats=pareto_stats)
-    print(f'[V60 Innovations] Saved v60_innovations.npz in {time.time() - t0:.1f}s!', flush=True)
+    # 3. Real-World Wireless Channel Suite (N=8192/case): f64 vs Static16 vs Dyadic BFP-i16!
+    N_ch = 8192
+    def make_cw(seed, n):
+        g = np.random.default_rng(seed)
+        x = g.integers(2, size=(n, 104), dtype=np.int64)
+        cv = crc(x, 16); cb = (cv[:, None] >> np.arange(15, -1, -1)) & 1
+        u = np.c_[x, cb, np.zeros((n, 6), dtype=np.int64)].astype(np.uint8)
+        v = np.zeros(n, dtype=np.int64); bits = []
+        for b in u.T:
+            v = (v >> 1) + (b.astype(np.int64) << 6)
+            for pol in (0o133, 0o171): bits.append(np.bitwise_count(v & pol).astype(np.int64) & 1)
+        return u, np.array(bits, dtype=np.int64).T
+    ch_names = []
+    ch_counts = [] # [case, 3=(f64_fer, static16_fer, bfp_fer)]
+    def eval_ch(name, yy, uu):
+        o64, c64, _ = call_go(go_w, H, 21, yy, 32, L)
+        os_, cs_, _ = call_fxp(fxp_w, H, yy, 32, 2, L) # mode 2 = static 16*y
+        ob_, cb_, _ = call_fxp(fxp_w, H, yy, 32, 1, L) # mode 1 = dyadic BFP-i16
+        f64 = int((~(np.isfinite(c64) & (o64 == uu).all(1))).sum())
+        fst = int((~(np.isfinite(cs_) & (os_ == uu).all(1))).sum())
+        fbf = int((~(np.isfinite(cb_) & (ob_ == uu).all(1))).sum())
+        ch_names.append(name); ch_counts.append([f64, fst, fbf])
+        print(f'  [Channel {name:24s} N={len(yy)}]: f64={f64:4d} ({100*f64/len(yy):5.2f}%) | Static16={fst:4d} ({100*fst/len(yy):5.2f}%) | BFP-i16={fbf:4d} ({100*fbf/len(yy):5.2f}%)', flush=True)
+    y_aw, u_aw = sim(910001, sig15, 6, L, n=N_ch, r=16)
+    eval_ch('AWGN 1.5dB (0dB AGC)', y_aw, u_aw)
+    eval_ch('AWGN 1.5dB (-20dB AGC)', np.ascontiguousarray(y_aw * 0.1), u_aw)
+    eval_ch('AWGN 1.5dB (+12dB AGC)', np.ascontiguousarray(y_aw * 4.0), u_aw)
+    eval_ch('AWGN 1.5dB (+20dB AGC)', np.ascontiguousarray(y_aw * 10.0), u_aw)
+    rng_c = np.random.default_rng(920001)
+    u_r, c_r = make_cw(920002, N_ch); s_r = 1.0 - 2.0 * c_r
+    for eb in (3.0, 3.5):
+        sig = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (eb / 10.0))))
+        h_f = np.sqrt(0.5 * (rng_c.standard_normal((N_ch, 2*L))**2 + rng_c.standard_normal((N_ch, 2*L))**2))
+        rx = h_f * s_r + sig * rng_c.standard_normal((N_ch, 2*L))
+        eval_ch(f'i.i.d. Rayleigh {eb:.1f}dB', np.ascontiguousarray(2.0 * h_f * rx / (sig * sig)), u_r)
+    u_q, c_q = make_cw(920003, N_ch); perm = rng_c.permutation(2*L); ci = c_q[:, perm]
+    pam = np.array([3.0, 1.0, -3.0, -1.0]) / np.sqrt(10.0); sym = pam[ci[:, 0::2]*2 + ci[:, 1::2]]
+    for eb in (3.5, 4.0):
+        sd = np.sqrt(1.0 / (2.0 * 4.0 * R_eff * (10.0 ** (eb / 10.0))))
+        rx = sym + sd * rng_c.standard_normal(sym.shape)
+        d2 = (rx[:, :, None] - pam[None, None, :])**2
+        l0 = (np.minimum(d2[:,:,2], d2[:,:,3]) - np.minimum(d2[:,:,0], d2[:,:,1])) / (2.0 * sd * sd)
+        l1 = (np.minimum(d2[:,:,1], d2[:,:,3]) - np.minimum(d2[:,:,0], d2[:,:,2])) / (2.0 * sd * sd)
+        li = np.empty((N_ch, 2*L)); li[:, 0::2] = l0; li[:, 1::2] = l1
+        lq = np.empty_like(li); lq[:, perm] = li
+        eval_ch(f'16-QAM BICM {eb:.1f}dB', np.ascontiguousarray(lq), u_q)
+
+    np.savez_compressed(out_data_path('v61_innovations.npz'),
+                        n_fb_checked=nf, n_stress_checked=n_stress_checked,
+                        us_exact=us_exact, us_avx2=us_avx2,
+                        slack_sc=slack_sc, slack_q16=slack_q16,
+                        fu_sc_ex=np.array(fu_sc_ex), fu_sc_av=fu_sc_av,
+                        fu_q_ex=np.array(fu_q_ex), fu_q_av=fu_q_av,
+                        pareto_labels=pareto_labels, pareto_stats=pareto_stats,
+                        ch_N=N_ch, ch_names=ch_names, ch_counts=np.array(ch_counts, dtype=np.int64))
+    print(f'[V61 Innovations] Saved v61_innovations.npz in {time.time() - t0:.1f}s!', flush=True)
 
 if __name__ == '__main__':
     cmd = sys.argv[1]
@@ -659,7 +798,7 @@ if __name__ == '__main__':
         subprocess.check_call([sys.executable, __file__, 'snr'])
         subprocess.check_call([sys.executable, __file__, 'tbcc'])
         subprocess.check_call([sys.executable, __file__, 'ext'])
-        subprocess.check_call([sys.executable, __file__, 'v60'])
+        subprocess.check_call([sys.executable, __file__, 'v61'])
     elif cmd == 'main':
         run_rep_main(int(sys.argv[2]))
     elif cmd == 'fxp':
@@ -672,5 +811,5 @@ if __name__ == '__main__':
         run_tbcc()
     elif cmd == 'ext':
         run_forney_ext()
-    elif cmd == 'v60':
-        run_v60_innovations()
+    elif cmd in ('v60', 'v61'):
+        run_v61_innovations()

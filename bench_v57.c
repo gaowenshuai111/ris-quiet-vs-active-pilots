@@ -1,4 +1,4 @@
-// Rev60 Unified Standalone-Frame Decoder Suite (IEEE TCOM Submission Build)
+// Rev61 Unified Standalone-Frame Decoder Suite (IEEE TCOM Submission Build)
 // Key components:
 //   1. 100% branchless AVX2 butterfly Dual-QPT-16x2 kernel + tail-cone restriction (Theorem 2)
 //      + 4-bit Nibble-Compressed Stride-2 Quotient Trellises (Dual-QPT-Nib @ 52/117 KiB & ALL-16-bit Quad-QPT-Nib @ 104/234 KiB)
@@ -3127,14 +3127,14 @@ DEFINE_RUN_SB_IDX_QPT(run_sb_idx255_qpt56, 255)
 
 // =========================================================================
 // 3. HARDWARE-EQUIVALENT int16_t FIXED-POINT L1-RESIDENT DECODER (64-state!)
-//    40.4 KiB forward trellis (2.2x smaller than double!), ZERO FP ops!
-//    Full 4-tier: Tier-0 int16 AVX2 -> Tier-1 B8 (E0=256) -> Tier-2 1021-B Postorder
-//                 + int16 u8 ZNM mu1 (E2=800) -> Tier-3 int16 Stride-2 Dual-QPT!
+//    Rev61: Dyadic Block-Floating-Point 7-bit LLR (BFP-i16) + Exact Integer
+//    Reciprocal-Shift QPT + Exact 15-Level (r*3856)>>16 Nibble Packing
+//    + Flagless L=256 support!
 // =========================================================================
-#if MEM == 6 && !FLAGLESS
+#if MEM == 6
 #define INF16 28000
 typedef struct {
- int16_t g[T][Q];       // 16,128 B
+ int16_t g[T][Q];       // 16,128 B (L=126) / 32,768 B (L=256)
  int16_t m[T];          //    252 B
  tag dt[T][Q/2];        //  8,064 B
  byte tr[T][Q];         //  8,064 B
@@ -3143,7 +3143,9 @@ typedef struct {
  tag syn;
 } DataFXP56;
 
+#if !FLAGLESS
 _Static_assert(sizeof(DataFXP56) < 42000, "64-state int16 DataFXP56 must fit in 48 KiB L1D!");
+#endif
 
 typedef struct {
  int n, cut, total, limit, len;
@@ -3158,19 +3160,41 @@ typedef struct {
 typedef struct {
  alignas(32) byte nu[S2_ROWS56][Q][32];
  alignas(32) byte nu_root[32];
- int shift_q;
+ uint32_t mult_lo;
 } Dual16FXP56;
 
 static byte PAR6_56[Q/2];
+static byte ENC_PAR61[128];
 static int par6_ready = 0;
 static void init_par6_56(void){
  if(par6_ready) return;
  for(int j = 0; j < Q/2; j++){ int w = 2*j; PAR6_56[j] = (byte)(__builtin_parity(w & 0133) | (__builtin_parity(w & 0171) << 1)); }
+ for(int r = 0; r < 128; r++){ ENC_PAR61[r] = (byte)(__builtin_parity(r & 0133) | (__builtin_parity(r & 0171) << 1)); }
  par6_ready = 1;
 }
 
-static inline void quant_llr_56(const double* z, int8_t* yq){
+static inline double quant_llr_static_56(const double* z, int8_t* yq){
  for(int i = 0; i < 2*T; i++){ int v = (int)lrint(z[i] * 16.0); if(v > 63) v = 63; else if(v < -63) v = -63; yq[i] = (int8_t)v; }
+ return 1.0 / 16.0;
+}
+
+// Dyadic Block-Floating-Point 7-bit LLR Quantizer (BFP-i16):
+// Power-of-two shift e_blk = clip(4 - floor(log2(mean_abs * sqrt(2)))), exact 16x on nominal AWGN,
+// exact power-of-two homogeneity across 570 decades + fading / 16-QAM / +/-20 dB AGC invariance!
+static inline double quant_bfp_61(const double* z, int8_t* yq){
+ double sum = 0.0;
+ for(int i = 0; i < 2*T; i++) sum += fabs(z[i]);
+ double mbar = sum * (1.0 / (double)(2*T));
+ int e_blk = 4;
+ if(mbar > 0.0 && isfinite(mbar)){
+  int e_raw;
+  frexp(mbar * 1.4142135623730950488, &e_raw); // floor(log2(x)) = e_raw - 1
+  e_blk = 4 - (e_raw - 1);
+  if(e_blk > 950) e_blk = 950; else if(e_blk < -950) e_blk = -950;
+ }
+ double sc = ldexp(1.0, e_blk);
+ for(int i = 0; i < 2*T; i++){ int v = (int)lrint(z[i] * sc); if(v > 63) v = 63; else if(v < -63) v = -63; yq[i] = (int8_t)v; }
+ return ldexp(1.0, -e_blk);
 }
 
 static void fast_fxp56(const int8_t* yq, const tag* h, DataFXP56* d, byte* u){
@@ -3253,8 +3277,8 @@ static int build_mu_fxp56(DataFXP56* d, int16_t cap){
 
 static void build_dual16_fxp56(const DataFXP56* d, Dual16FXP56* db, int16_t cap){
  init_qpt56();
- int sh = 0; while((254 << sh) < cap) sh++;
- db->shift_q = sh;
+ uint32_t inv_q = (cap > 0) ? ((254u << 16) / (uint32_t)cap) : 0u;
+ db->mult_lo = (cap > 0) ? (((uint32_t)cap << 16) / 254u) : 0u;
  alignas(32) __m256i bufA[Q], bufB[Q]; __m256i *cur = bufA, *nxt = bufB;
  const __m256i v_inf = _mm256_set1_epi8((char)255);
  const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
@@ -3263,7 +3287,7 @@ static void build_dual16_fxp56(const DataFXP56* d, Dual16FXP56* db, int16_t cap)
  for(int t = MEM; t < T; t++){
   const int16_t* gt = d->g[t];
   int qmax = (t >= T - MEM) ? (1 << (T - 1 - t)) : Q;
-  for(int q = 0; q < qmax; q++){ int16_t gv = gt[q]; if(gv > cap) qrow[q] = 255; else { int v = gv >> sh; qrow[q] = (v > 254) ? 254 : (byte)v; } }
+  for(int q = 0; q < qmax; q++){ int16_t gv = gt[q]; if(gv > cap) qrow[q] = 255; else qrow[q] = (cap > 0) ? (byte)(((uint32_t)gv * inv_q) >> 16) : 0; }
   const byte* trt = d->tr[t]; const tag* dtt = d->dt[t];
   int do_store = (t >= FP_END56) && (((t - FP_END56) & 1) == 0);
   int row = (t - FP_END56) >> 1;
@@ -3301,14 +3325,14 @@ static inline int lb_fxp56(const DataFXP56* d, const Dual16FXP56* db, int sh1, i
    byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)];
    byte m = a > e ? a : e;
    if(m == 255) return INF16;
-   int lbq = (int)m << db->shift_q;
+   int lbq = (int)(((uint32_t)m * db->mult_lo) >> 16);
    if(lbq > lb) lb = lbq;
   }else if(off > 0){
    int p = d->tr[t][q];
    const byte* rs = db->nu[off >> 1][p];
    byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)];
    byte ms = a > e ? a : e;
-   int lbs = (ms == 255) ? INF16 : ((int)ms << db->shift_q);
+   int lbs = (ms == 255) ? INF16 : (int)(((uint32_t)ms * db->mult_lo) >> 16);
    int g = d->g[t][q];
    tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
    int lbl;
@@ -3317,7 +3341,7 @@ static inline int lb_fxp56(const DataFXP56* d, const Dual16FXP56* db, int sh1, i
     const byte* rl = db->nu[off >> 1][p ^ 1];
     byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)];
     byte ml = al > el ? al : el;
-    lbl = (ml == 255) ? INF16 : (g + ((int)ml << db->shift_q));
+    lbl = (ml == 255) ? INF16 : (g + (int)(((uint32_t)ml * db->mult_lo) >> 16));
    }
    int lbq = lbs < lbl ? lbs : lbl;
    if(lbq >= INF16) return INF16;
@@ -3335,19 +3359,19 @@ static inline int pruned_fxp56(const DataFXP56* d, const Dual16FXP56* db, int sh
    const byte* r = db->nu[off >> 1][q];
    byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)];
    byte lb = a > e ? a : e;
-   if(lb == 255 || c + ((int)lb << db->shift_q) > eff) return 1;
+   if(lb == 255 || c + (int)(((uint32_t)lb * db->mult_lo) >> 16) > eff) return 1;
   }else if(off > 0){
    int p = d->tr[t][q];
    const byte* rs = db->nu[off >> 1][p];
    byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)];
    byte lbs = a > e ? a : e;
-   if(lbs < 255 && c + ((int)lbs << db->shift_q) <= eff) return 0;
+   if(lbs < 255 && c + (int)(((uint32_t)lbs * db->mult_lo) >> 16) <= eff) return 0;
    int w = c + d->g[t][q]; if(w > eff) return 1;
    tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; if(!nb) return 0;
    const byte* rl = db->nu[off >> 1][p ^ 1];
    byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)];
    byte lbl = al > el ? al : el;
-   if(lbl == 255 || w + ((int)lbl << db->shift_q) > eff) return 1;
+   if(lbl == 255 || w + (int)(((uint32_t)lbl * db->mult_lo) >> 16) > eff) return 1;
   }
  }
  return 0;
@@ -3445,8 +3469,13 @@ static void build_post_fxp56(const DataFXP56* d, SeedFXP56* s, PNode* post, byte
 emit_f:
  if(s->total >= 255){ s->total = 256; return; }
  int y = s->total++;
+#if FLAGLESS
+ (void)parent;
+ post[y] = (PNode){(byte)(v >> 8), (byte)i, (byte)v};
+#else
  post[y] = (PNode){(byte)(v >> 8), (byte)(i | (parent & 128)), slot[v & 255]};
  slot[v & 255] = (byte)y;
+#endif
 }
 
 static inline void probe_post_fxp56(const DataFXP56* d, SeedFXP56* s, const PNode* post, const byte* slot, int t, tag v, int16_t c, int l){
@@ -3455,6 +3484,15 @@ static inline void probe_post_fxp56(const DataFXP56* d, SeedFXP56* s, const PNod
  do{
   if(post[x].key == hi){
    int h = l, k = x, last = -1;
+#if FLAGLESS
+   int valid = 1;
+   for(; k < s->total; k++){
+    int i = post[k].t;
+    if(i > t){ valid = 0; break; }
+    if(i > last){ s->path[h++] = i; last = i; }
+   }
+   if(valid){
+#else
    for(;;){
     int code = post[k++].t, i = code & 127;
     if(i > t) break;
@@ -3462,6 +3500,7 @@ static inline void probe_post_fxp56(const DataFXP56* d, SeedFXP56* s, const PNod
     if(code >= 128) break;
    }
    if(post[k-1].t >= 128 && (post[k-1].t & 127) <= t){
+#endif
     int w = c, z = d->wp[t], j = t;
     for(int r = h - 1; r >= l; r--){
      int i = s->path[r]; while(j > i) z = d->tr[j--][z];
@@ -3726,7 +3765,7 @@ __attribute__((noinline)) static void tier3_fxp_post56(const DataFXP56* d, SeedF
  }
 }
 
-__attribute__((noinline)) static void run_fxp_sb_post_qpt(const int8_t* yq, const tag* h, int rank, byte* u, double* cost){
+__attribute__((noinline)) static void run_fxp_sb_post_qpt(const int8_t* yq, double inv_sc, const tag* h, int rank, byte* u, double* cost){
  SAMPLE_SP();
  DataFXP56 d; fast_fxp56(yq, h, &d, u);
  *cost = 0.0; if(!d.syn) return;
@@ -3743,7 +3782,7 @@ __attribute__((noinline)) static void run_fxp_sb_post_qpt(const int8_t* yq, cons
     int e_left = 256;
     walk_fxp_b8(&d, &s, cap8, &e_left, T-1, 0, 0, d.syn, 0);
     if(e_left >= 0 && s.len){
-     *cost = (double)s.best / 16.0;
+     *cost = (double)s.best * inv_sc;
      int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = (byte)(q >> (MEM-1)); int fl = j < s.len && s.ans[j] == t; j += fl; q = d.tr[t][q] ^ fl; }
      return;
     }
@@ -3760,15 +3799,27 @@ __attribute__((noinline)) static void run_fxp_sb_post_qpt(const int8_t* yq, cons
  }else{
   int e_b = E2_BUDGET / 2;
   s.cut = s.total = 0; memset(slot, 255, sizeof slot);
+#if FLAGLESS
+  int grp_end[32];
+#endif
   for(int j = 0; j < rank - 1 && s.total < 255 && e_b >= 0; j++){
    int pre = s.total, i = s.idx[j];
    build_post_fxp56(&d, &s, post, slot, sh1, &e_b, i, s.at[j], s.state[j], s.wtag[j], s.gap[j], 255);
    if(e_b < 0 || s.total == 256){
+#if !FLAGLESS
     for(int m2 = 0; m2 < 256; m2++) while(slot[m2] != 255 && slot[m2] >= pre) slot[m2] = post[slot[m2]].link;
+#endif
     s.total = pre; break;
    }
+#if FLAGLESS
+   grp_end[s.cut++] = s.total;
+#else
    s.cut++;
+#endif
   }
+#if FLAGLESS
+  if(s.cut) reorder_flagless(post, slot, s.total, grp_end, s.cut);
+#endif
   for(int j = s.cut; j < s.n; j++){
    int16_t mn = s.min2u[j]; int tj = s.back[j];
    if(tj >= 0) for(int k = s.cut; k < j && s.idx[k] <= tj; k++) if(s.gap[k] < mn) mn = s.gap[k];
@@ -3779,15 +3830,18 @@ __attribute__((noinline)) static void run_fxp_sb_post_qpt(const int8_t* yq, cons
   if(e_left < 0) tier3_fxp_post56(&d, &s, post, slot, sh1);
  }
  if(s.len){
-  *cost = (double)s.best / 16.0;
+  *cost = (double)s.best * inv_sc;
   int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = (byte)(q >> (MEM-1)); int fl = j < s.len && s.ans[j] == t; j += fl; q = d.tr[t][q] ^ fl; }
  }
 }
 
+// pre_quant: 0 = on-the-fly BFP-i16, 1 = pre-quantized BFP-i16, 2 = pre-quantized static 16*y (ablation)
 __declspec(dllexport) void go56_fxp(const double* z, const tag* h, int n, int rank, int pre_quant, byte* out, double* cost, double* stats){
  init_qpt56(); init_par6_56();
  int8_t* yq_all = (int8_t*)malloc((size_t)n * 2 * T);
- for(int w = 0; w < n; w++) quant_llr_56(z + w * 2 * T, yq_all + w * 2 * T);
+ double* inv_all = (double*)malloc((size_t)n * sizeof(double));
+ if(pre_quant == 2){ for(int w = 0; w < n; w++) inv_all[w] = quant_llr_static_56(z + w * 2 * T, yq_all + w * 2 * T); }
+ else if(pre_quant == 1){ for(int w = 0; w < n; w++) inv_all[w] = quant_bfp_61(z + w * 2 * T, yq_all + w * 2 * T); }
  LARGE_INTEGER f, b, e; QueryPerformanceFrequency(&f);
  int8_t yq_tmp[2 * T];
  for(int w = 0; w < n; w++){
@@ -3795,22 +3849,324 @@ __declspec(dllexport) void go56_fxp(const double* z, const tag* h, int n, int ra
   heapPeak = cnt_nodes = cnt_edges = 0;
   byte* uw = out + w * T; double* cw = cost + w;
   QueryPerformanceCounter(&b);
-  const int8_t* yptr = pre_quant ? (yq_all + w * 2 * T) : (quant_llr_56(z + w * 2 * T, yq_tmp), yq_tmp);
-  run_fxp_sb_post_qpt(yptr, h, rank, uw, cw);
+  double isc; const int8_t* yptr;
+  if(pre_quant){ yptr = yq_all + w * 2 * T; isc = inv_all[w]; }
+  else { isc = quant_bfp_61(z + w * 2 * T, yq_tmp); yptr = yq_tmp; }
+  run_fxp_sb_post_qpt(yptr, isc, h, rank, uw, cw);
   QueryPerformanceCounter(&e);
   stats[4*w+0] = (double)(e.QuadPart - b.QuadPart) * 1e6 / f.QuadPart;
   stats[4*w+1] = (double)((top - floorSP) + heapPeak);
   stats[4*w+2] = (double)cnt_nodes;
   stats[4*w+3] = (double)cnt_edges;
  }
- free(yq_all);
+ free(yq_all); free(inv_all);
 }
 
 // =========================================================================
-// 3B. REPRODUCIBLE ZERO-TAIL TBCC (64-STATE, L=120, K_info=104, CRC-16, 0 TAILS)
-//     2-pass 7-bit-LLR int16 AVX2 WAVA Tier-0 + 64-wrap ball-pruned wrap scan
+// 3A-NIB. <98 KiB (L=126) / <205 KiB (L=256) EXACT-15-LEVEL NIBBLE FXP
+//         Exact identity: (r * 3856) >> 16 === floor(r / 17) for r in 0..255
+//         (15 equal width-17 buckets 0..14 + automatic 255 -> 15 infinity!)
+// =========================================================================
+static inline __m128i pack_nib17_61(__m256i r){
+ const __m256i v00ff = _mm256_set1_epi16(0x00FF), v3856 = _mm256_set1_epi16(3856);
+ __m256i ev = _mm256_mulhi_epu16(_mm256_and_si256(r, v00ff), v3856);
+ __m256i od = _mm256_mulhi_epu16(_mm256_srli_epi16(r, 8), v3856);
+ __m256i nib = _mm256_or_si256(ev, _mm256_slli_epi16(od, 8));
+ return _mm_or_si128(_mm256_castsi256_si128(nib), _mm_slli_epi16(_mm256_extracti128_si256(nib, 1), 4));
+}
+
+static inline byte mx_dnib_60(const byte* r, tag b){ byte a = r[b&15]&15, e = r[(b>>4)&15]>>4; return a > e ? a : e; }
+
+typedef struct {
+ alignas(32) byte nu[S2_ROWS56][Q][16];
+ alignas(32) byte nu_root[32];
+ uint32_t mult_nib;
+} Dual16FXPNib60;
+
+static void build_dual_fxp_nib60(const DataFXP56* d, Dual16FXPNib60* db, int16_t cap){
+ init_qpt56();
+ uint32_t inv_q = (cap > 0) ? ((254u << 16) / (uint32_t)cap) : 0u;
+ db->mult_nib = (cap > 0) ? ((17u * (uint32_t)cap << 16) / 254u) : 0u;
+ alignas(32) __m256i bufA[Q], bufB[Q]; __m256i *cur = bufA, *nxt = bufB;
+ const __m256i v_inf = _mm256_set1_epi8((char)255);
+ const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
+ for(int q = 0; q < Q; q++) cur[q] = v_inf;
+ byte qrow[Q];
+ for(int t = MEM; t < T; t++){
+  const int16_t* gt = d->g[t];
+  int qmax = (t >= T - MEM) ? (1 << (T - 1 - t)) : Q;
+  for(int q = 0; q < qmax; q++){ int16_t gv = gt[q]; if(gv > cap) qrow[q] = 255; else qrow[q] = (cap > 0) ? (byte)(((uint32_t)gv * inv_q) >> 16) : 0; }
+  const byte* trt = d->tr[t]; const tag* dtt = d->dt[t];
+  int do_store = (t >= FP_END56) && (((t - FP_END56) & 1) == 0);
+  int row = (t - FP_END56) >> 1;
+  if(t >= T - MEM){
+   for(int q = 0; q < qmax; q++){
+    tag dt = dtt[q]; __m256i shuf = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]); int p0 = trt[q];
+    __m256i r0 = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), shuf), _mm256_set1_epi8((char)qrow[q])));
+    nxt[q] = r0;
+    if(do_store) _mm_store_si128((__m128i*)db->nu[row][q], pack_nib17_61(r0));
+   }
+  }else{
+   for(int q = 0; q < Q/2; q++){
+    tag dt = dtt[q]; __m256i shuf = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
+    int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
+    __m256i r0 = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), shuf), _mm256_set1_epi8((char)qrow[q])));
+    __m256i r1 = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), shuf), _mm256_set1_epi8((char)qrow[q1])));
+    nxt[q] = r0; nxt[q1] = r1;
+    if(do_store){ _mm_store_si128((__m128i*)db->nu[row][q], pack_nib17_61(r0)); _mm_store_si128((__m128i*)db->nu[row][q1], pack_nib17_61(r1)); }
+   }
+  }
+  if(t == T - 1) _mm256_store_si256((__m256i*)db->nu_root, nxt[0]);
+  __m256i* tm = cur; cur = nxt; nxt = tm;
+ }
+}
+
+static inline int lb_fxp_nib60(const DataFXP56* d, const Dual16FXPNib60* db, int sh1, int t, int q, tag b){
+ int lb = (int)d->mu[t][q] << sh1;
+ if(t >= FP_END56){
+  int off = t - FP_END56;
+  if(!(off & 1)){
+   byte m = mx_dnib_60(db->nu[off >> 1][q], b);
+   if(m == 15) return INF16;
+   int lbq = (int)(((uint32_t)m * db->mult_nib) >> 16);
+   if(lbq > lb) lb = lbq;
+  }else if(off > 0){
+   int p = d->tr[t][q];
+   byte ms = mx_dnib_60(db->nu[off >> 1][p], b);
+   int lbs = (ms == 15) ? INF16 : (int)(((uint32_t)ms * db->mult_nib) >> 16);
+   int g = d->g[t][q]; tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   byte ml = nb ? mx_dnib_60(db->nu[off >> 1][p ^ 1], nb) : 0;
+   int lbl = !nb ? g : (ml == 15 ? INF16 : (g + (int)(((uint32_t)ml * db->mult_nib) >> 16)));
+   int lbq = lbs < lbl ? lbs : lbl;
+   if(lbq >= INF16) return INF16;
+   if(lbq > lb) lb = lbq;
+  }
+ }
+ return lb;
+}
+
+static void walk_fxp_fb_nib60(const DataFXP56* d, const Dual16FXPNib60* db, SeedFXP56* s, int sh1, int t, int q, int16_t c, tag b, int l){
+ SAMPLE_SP(); INC_NODE();
+ int16_t eff = s->best < s->cap ? s->best : s->cap;
+ if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
+ int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
+ while(t >= end){
+  if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
+  INC_EDGE(); int w = c + d->g[t][q];
+  if(w <= eff && w < s->best){
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; }
+   else if(t > 0 && w + lb_fxp_nib60(d, db, sh1, t-1, d->tr[t][q]^1, nb) <= eff){ s->path[l] = t; walk_fxp_fb_nib60(d, db, s, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; }
+  }
+  q = d->tr[t--][q];
+ }
+ if(t < k) return;
+ while(t > k) q = d->tr[t--][q];
+ INC_EDGE(); int w = c + d->g[t][q];
+ if(w <= eff && w < s->best){
+  tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+  if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); }
+  else if(t > 0 && w + ((int)d->mu[t-1][d->tr[t][q]^1] << sh1) <= eff){ s->path[l] = t; walk_fxp_fb_nib60(d, db, s, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); }
+ }
+}
+
+static void walk_fxp_post_nib60(const DataFXP56* d, const Dual16FXPNib60* db, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int t, int q, int16_t c, tag b, int l){
+ SAMPLE_SP(); INC_NODE();
+ int16_t eff = s->best < s->cap ? s->best : s->cap;
+ if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
+ int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
+ while(t >= end && q != d->wp[t]){
+  if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
+  INC_EDGE(); int w = c + d->g[t][q];
+  if(w <= eff && w < s->best){
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; }
+   else if(t > 0 && w + lb_fxp_nib60(d, db, sh1, t-1, d->tr[t][q]^1, nb) <= eff){ s->path[l] = t; walk_fxp_post_nib60(d, db, s, post, slot, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; }
+  }
+  q = d->tr[t--][q];
+ }
+ if(t < end){
+  if(t < k) return;
+  while(t > k) q = d->tr[t--][q];
+  INC_EDGE(); int w = c + d->g[t][q];
+  if(w <= eff && w < s->best){
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); }
+   else if(t > 0 && w + ((int)d->mu[t-1][d->tr[t][q]^1] << sh1) <= eff){ s->path[l] = t; walk_fxp_post_nib60(d, db, s, post, slot, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); }
+  }
+  return;
+ }
+ if(s->cut && t >= s->idx[0] && slot[b & 255] != 255){ probe_post_fxp56(d, s, post, slot, t, b, c, l); eff = s->best < s->cap ? s->best : s->cap; }
+ for(int j = s->cut; j < s->n && s->idx[j] <= t; j++){
+  int i = s->idx[j]; if(i < end && i != k) continue;
+  int a = c + s->gap[j]; if(a > eff || a >= s->best) continue;
+  tag rem = b ^ s->wtag[j];
+  if(!rem){ INC_EDGE(); s->best = (int16_t)a; s->path[l] = i; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)a; continue; }
+  if(a + s->min2[j] > eff) continue;
+  INC_EDGE();
+  if(a + s->min2u[j] <= eff){
+   int atj = s->at[j];
+   if(atj >= 0 && a + lb_fxp_nib60(d, db, sh1, atj, s->state[j], rem) <= eff){ s->path[l] = i; walk_fxp_post_nib60(d, db, s, post, slot, sh1, atj, s->state[j], (int16_t)a, rem, l+1); eff = s->best < s->cap ? s->best : s->cap; }
+  }else if(s->cut){
+   int tj = s->back[j];
+   if(tj >= s->idx[0] && slot[rem & 255] != 255){ s->path[l] = i; probe_post_fxp56(d, s, post, slot, tj, rem, (int16_t)a, l+1); eff = s->best < s->cap ? s->best : s->cap; }
+  }
+ }
+}
+
+__attribute__((noinline)) static void tier3_fxp_fb_nib60(const DataFXP56* d, SeedFXP56* s, int sh1){
+ SAMPLE_SP(); int16_t eff = s->best < s->cap ? s->best : s->cap;
+ Dual16FXPNib60 db; build_dual_fxp_nib60(d, &db, eff);
+ byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
+ if((a0 > e0 ? a0 : e0) == 255) return;
+ walk_fxp_fb_nib60(d, &db, s, sh1, T-1, 0, 0, d->syn, 0);
+}
+
+__attribute__((noinline)) static void tier3_fxp_post_nib60(const DataFXP56* d, SeedFXP56* s, const PNode* post, const byte* slot, int sh1){
+ SAMPLE_SP(); int16_t eff = s->best < s->cap ? s->best : s->cap;
+ Dual16FXPNib60 db; build_dual_fxp_nib60(d, &db, eff);
+ byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
+ if((a0 > e0 ? a0 : e0) == 255) return;
+ INC_NODE();
+ tag b = d->syn;
+ if(s->cut && slot[b & 255] != 255){ probe_post_fxp56(d, s, post, slot, T-1, b, 0, 0); eff = s->best < s->cap ? s->best : s->cap; }
+ int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
+ RootOrdF57 ord[32]; int nord = 0;
+ for(int j = s->cut; j < s->n; j++){
+  int i = s->idx[j]; if(i < end && i != k) continue;
+  int gj = s->gap[j]; if(gj > eff || gj >= s->best) continue;
+  tag rem = b ^ s->wtag[j];
+  if(!rem){ INC_EDGE(); s->best = (int16_t)gj; s->ans[0] = i; s->len = 1; eff = (int16_t)gj; continue; }
+  if(gj + s->min2[j] > eff) continue;
+  INC_EDGE();
+  if(gj + s->min2u[j] <= eff){
+   int atj = s->at[j];
+   if(atj >= 0){
+    int fj = gj + lb_fxp_nib60(d, &db, sh1, atj, s->state[j], rem);
+    if(fj <= eff && fj < s->best){ int p = nord++; while(p > 0 && ord[p-1].f > fj){ ord[p] = ord[p-1]; p--; } ord[p] = (RootOrdF57){fj, j}; }
+   }
+  }else if(s->cut){
+   int tj = s->back[j];
+   if(tj >= s->idx[0] && slot[rem & 255] != 255){ s->path[0] = i; probe_post_fxp56(d, s, post, slot, tj, rem, (int16_t)gj, 1); eff = s->best < s->cap ? s->best : s->cap; }
+  }
+ }
+ for(int m = 0; m < nord; m++){
+  eff = s->best < s->cap ? s->best : s->cap;
+  if(ord[m].f > eff || ord[m].f >= s->best) break;
+  int j = ord[m].j, i = s->idx[j]; s->path[0] = i;
+  walk_fxp_post_nib60(d, &db, s, post, slot, sh1, s->at[j], s->state[j], s->gap[j], b ^ s->wtag[j], 1);
+ }
+}
+
+__attribute__((noinline)) static void run_fxp_sb_post_nib60(const int8_t* yq, double inv_sc, const tag* h, int rank, byte* u, double* cost){
+ SAMPLE_SP(); DataFXP56 d; fast_fxp56(yq, h, &d, u);
+ *cost = 0.0; if(!d.syn) return; *cost = INFINITY;
+ int16_t cap = select_rank16_56(d.m, rank);
+ SeedFXP56 s; s.limit = T; s.best = INF16; s.len = 0; s.cap = cap;
+ if(rank > 16){
+  int16_t cap8 = select_rank16_56(d.m, 8);
+  if(cap8 < cap){
+   init_seeds_fxp56(&d, &s, cap8, 32);
+   if(s.n <= 32){
+    for(int j = 0; j < s.n; j++) if(s.wtag[j] == d.syn && s.gap[j] < s.best){ s.best = s.gap[j]; s.ans[0] = s.idx[j]; s.len = 1; }
+    int e_left = 256; walk_fxp_b8(&d, &s, cap8, &e_left, T-1, 0, 0, d.syn, 0);
+    if(e_left >= 0 && s.len){
+     *cost = (double)s.best * inv_sc;
+     int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = (byte)(q >> (MEM-1)); int fl = j < s.len && s.ans[j] == t; j += fl; q = d.tr[t][q] ^ fl; }
+     return;
+    }
+   }
+  }
+ }
+ int sh1 = build_mu_fxp56(&d, cap);
+ PNode post[255]; byte slot[256];
+ init_seeds_fxp56(&d, &s, cap, rank);
+ if(s.n != rank){
+  int e_left = E2_BUDGET; walk_fxp_fb_cap(&d, &s, sh1, &e_left, T-1, 0, 0, d.syn, 0);
+  if(e_left < 0) tier3_fxp_fb_nib60(&d, &s, sh1);
+ }else{
+  int e_b = E2_BUDGET / 2; s.cut = s.total = 0; memset(slot, 255, sizeof slot);
+#if FLAGLESS
+  int grp_end[32];
+#endif
+  for(int j = 0; j < rank - 1 && s.total < 255 && e_b >= 0; j++){
+   int pre = s.total, i = s.idx[j];
+   build_post_fxp56(&d, &s, post, slot, sh1, &e_b, i, s.at[j], s.state[j], s.wtag[j], s.gap[j], 255);
+   if(e_b < 0 || s.total == 256){
+#if !FLAGLESS
+    for(int m2 = 0; m2 < 256; m2++) while(slot[m2] != 255 && slot[m2] >= pre) slot[m2] = post[slot[m2]].link;
+#endif
+    s.total = pre; break;
+   }
+#if FLAGLESS
+   grp_end[s.cut++] = s.total;
+#else
+   s.cut++;
+#endif
+  }
+#if FLAGLESS
+  if(s.cut) reorder_flagless(post, slot, s.total, grp_end, s.cut);
+#endif
+  for(int j = s.cut; j < s.n; j++){
+   int16_t mn = s.min2u[j]; int tj = s.back[j];
+   if(tj >= 0) for(int k = s.cut; k < j && s.idx[k] <= tj; k++) if(s.gap[k] < mn) mn = s.gap[k];
+   s.min2u[j] = mn;
+  }
+  int e_left = (E2_BUDGET / 2) + (e_b > 0 ? e_b : 0);
+  walk_fxp_post_t2(&d, &s, post, slot, sh1, &e_left, T-1, 0, 0, d.syn, 0);
+  if(e_left < 0) tier3_fxp_post_nib60(&d, &s, post, slot, sh1);
+ }
+ if(s.len){
+  *cost = (double)s.best * inv_sc;
+  int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = (byte)(q >> (MEM-1)); int fl = j < s.len && s.ans[j] == t; j += fl; q = d.tr[t][q] ^ fl; }
+ }
+}
+
+__declspec(dllexport) void go60_fxp_nib(const double* z, const tag* h, int n, int rank, int pre_quant, byte* out, double* cost, double* stats){
+ init_qpt56(); init_par6_56();
+ int8_t* yq_all = (int8_t*)malloc((size_t)n * 2 * T);
+ double* inv_all = (double*)malloc((size_t)n * sizeof(double));
+ if(pre_quant == 2){ for(int w = 0; w < n; w++) inv_all[w] = quant_llr_static_56(z + w * 2 * T, yq_all + w * 2 * T); }
+ else if(pre_quant == 1){ for(int w = 0; w < n; w++) inv_all[w] = quant_bfp_61(z + w * 2 * T, yq_all + w * 2 * T); }
+ LARGE_INTEGER f, b, e; QueryPerformanceFrequency(&f);
+ int8_t yq_tmp[2 * T];
+ for(int w = 0; w < n; w++){
+  floorSP = read_sp(); uint64_t top = floorSP; heapPeak = cnt_nodes = cnt_edges = 0;
+  QueryPerformanceCounter(&b);
+  double isc; const int8_t* yptr;
+  if(pre_quant){ yptr = yq_all + w * 2 * T; isc = inv_all[w]; }
+  else { isc = quant_bfp_61(z + w * 2 * T, yq_tmp); yptr = yq_tmp; }
+  run_fxp_sb_post_nib60(yptr, isc, h, rank, out + w * T, cost + w);
+  QueryPerformanceCounter(&e);
+  stats[4*w+0] = (double)(e.QuadPart - b.QuadPart) * 1e6 / f.QuadPart;
+  stats[4*w+1] = (double)((top - floorSP) + heapPeak);
+  stats[4*w+2] = (double)cnt_nodes; stats[4*w+3] = (double)cnt_edges;
+ }
+ free(yq_all); free(inv_all);
+}
+
+#if !FLAGLESS
+// =========================================================================
+// 3B. COMPLETE END-TO-END 2D-SIMD ZERO-TAIL TBCC LIST DECODER (64-STATE, L=120)
+//     BFP-i16 + 2-pass AVX2 WAVA Tier-0 + 2D-SIMD 16-Wrap-Parallel Scanner
+//     + Exact Global Closed-Ball Multi-Wrap Search with Dynamic Incumbent Pruning
 // =========================================================================
 #define T_TB57 120
+#define S2_ROWS_TB61 (((T_TB57 - FP_END56) + 1) / 2)
+
+static inline void quant_bfp_tb61(const double* z, int8_t* yq){
+ double sum = 0.0;
+ for(int i = 0; i < 2 * T_TB57; i++) sum += fabs(z[i]);
+ double mbar = sum * (1.0 / (double)(2 * T_TB57));
+ int e_blk = 4;
+ if(mbar > 0.0 && isfinite(mbar)){
+  int e_raw; frexp(mbar * 1.4142135623730950488, &e_raw);
+  e_blk = 4 - (e_raw - 1);
+  if(e_blk > 950) e_blk = 950; else if(e_blk < -950) e_blk = -950;
+ }
+ double sc = ldexp(1.0, e_blk);
+ for(int i = 0; i < 2 * T_TB57; i++){ int v = (int)lrint(z[i] * sc); if(v > 63) v = 63; else if(v < -63) v = -63; yq[i] = (int8_t)v; }
+}
 
 static int16_t select_rank16_len57(const int16_t* m, int len, int r){
  int16_t a[T]; int n = 0;
@@ -3918,75 +4274,265 @@ static int wava_tier0_tb57(const int8_t* yq, const tag* h, byte* u){
  return (q == bestq && syn == 0);
 }
 
-static void scan_all_wraps_tb57(const int8_t* yq, int* cost_s){
- init_par6_56();
- alignas(32) int16_t bm_all[T_TB57][Q/2];
- for(int t = 0; t < T_TB57; t++){
-  int16_t y0 = yq[2*t], y1 = yq[2*t+1];
-  int16_t bm[4] = {(int16_t)(-y0-y1), (int16_t)(y0-y1), (int16_t)(-y0+y1), (int16_t)(y0+y1)};
-  for(int j = 0; j < Q/2; j++) bm_all[t][j] = bm[PAR6_56[j]];
- }
- for(int s0 = 0; s0 < Q; s0++){
-  alignas(32) int16_t A[2][Q]; int16_t *cur = A[0], *nxt = A[1];
-  for(int q = 0; q < Q; q++) cur[q] = INF16;
-  cur[s0] = 0; int offset = 0;
+// 2D-SIMD 16-Wrap-Parallel AVX2 All-64-Wrap Scanner (~17.5 us vs 50 us scalar-wrap!)
+static void scan_wraps_2d_tb61(const int8_t* yq, int* cs){
+ alignas(32) int16_t A[2][64][16];
+ const __m256i vinf = _mm256_set1_epi16(INF16);
+ const __m256i vthr = _mm256_set1_epi16(20000);
+ for(int blk = 0; blk < 64; blk += 16){
+  int16_t (*pc)[16] = A[0], (*pn)[16] = A[1];
+  for(int q = 0; q < 64; q++) _mm256_storeu_si256((__m256i*)pc[q], vinf);
+  for(int lane = 0; lane < 16; lane++) pc[blk + lane][lane] = 0;
+  int offset[16] = {0};
   for(int t = 0; t < T_TB57; t++){
-   for(int j = 0; j < Q/2; j += 16){
-    __m256i p0 = _mm256_loadu_si256((const __m256i*)(cur + 2*j));
-    __m256i p1 = _mm256_loadu_si256((const __m256i*)(cur + 2*j + 16));
-    __m256i ve = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(_mm256_slli_epi32(p0,16),16), _mm256_srai_epi32(_mm256_slli_epi32(p1,16),16)), 0xD8);
-    __m256i vo = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(p0,16), _mm256_srai_epi32(p1,16)), 0xD8);
-    __m256i vw = _mm256_loadu_si256((const __m256i*)(bm_all[t] + j));
-    _mm256_storeu_si256((__m256i*)(nxt + j), _mm256_min_epi16(_mm256_adds_epi16(ve, vw), _mm256_subs_epi16(vo, vw)));
-    _mm256_storeu_si256((__m256i*)(nxt + j + Q/2), _mm256_min_epi16(_mm256_subs_epi16(ve, vw), _mm256_adds_epi16(vo, vw)));
+   int16_t y0 = yq[2*t], y1 = yq[2*t+1];
+   __m256i vbm[4] = {
+    _mm256_set1_epi16((int16_t)(-y0-y1)), _mm256_set1_epi16((int16_t)( y0-y1)),
+    _mm256_set1_epi16((int16_t)(-y0+y1)), _mm256_set1_epi16((int16_t)( y0+y1))
+   };
+   for(int j = 0; j < 32; j++){
+    __m256i ve = _mm256_loadu_si256((const __m256i*)pc[2*j]);
+    __m256i vo = _mm256_loadu_si256((const __m256i*)pc[2*j+1]);
+    __m256i vw = vbm[PAR6_56[j]];
+    _mm256_storeu_si256((__m256i*)pn[j],    _mm256_min_epi16(_mm256_adds_epi16(ve, vw), _mm256_subs_epi16(vo, vw)));
+    _mm256_storeu_si256((__m256i*)pn[j+32], _mm256_min_epi16(_mm256_subs_epi16(ve, vw), _mm256_adds_epi16(vo, vw)));
    }
    if((t & 31) == 31){
-    int16_t mn = nxt[0]; for(int q = 1; q < Q; q++) if(nxt[q] < mn) mn = nxt[q];
-    offset += mn;
-    __m256i v0 = _mm256_set1_epi16(mn);
-    for(int q = 0; q < Q; q += 16){
-     __m256i v = _mm256_loadu_si256((const __m256i*)(nxt + q));
-     __m256i ok = _mm256_cmpgt_epi16(_mm256_set1_epi16(20000), v);
-     _mm256_storeu_si256((__m256i*)(nxt + q), _mm256_blendv_epi8(v, _mm256_sub_epi16(v, v0), ok));
+    __m256i v0 = _mm256_loadu_si256((const __m256i*)pn[0]);
+    for(int k = 0; k < 16; k++) offset[k] += pn[0][k];
+    for(int q = 0; q < 64; q++){
+     __m256i v = _mm256_loadu_si256((const __m256i*)pn[q]);
+     __m256i ok = _mm256_cmpgt_epi16(vthr, v);
+     _mm256_storeu_si256((__m256i*)pn[q], _mm256_blendv_epi8(v, _mm256_sub_epi16(v, v0), ok));
     }
    }
-   int16_t* tm = cur; cur = nxt; nxt = tm;
+   int16_t (*tmp)[16] = pc; pc = pn; pn = tmp;
   }
-  cost_s[s0] = offset + cur[s0];
+  for(int lane = 0; lane < 16; lane++) cs[blk + lane] = offset[lane] + pc[blk + lane][lane];
  }
 }
 
-__declspec(dllexport) void go57_tbcc(const double* z, const tag* h, int n, int rank, double* out_stats){
- init_par6_56();
- int8_t yq[2 * T_TB57]; byte u[T_TB57];
- LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f);
- int wava_pass = 0, tot_surv = 0, failed = 0;
- double t_wava = 0.0, t_scan = 0.0;
+typedef struct {
+ alignas(32) byte nu[S2_ROWS_TB61][Q][32];
+ alignas(32) byte nu_root[32];
+ uint32_t mult_lo;
+} DualTB61;
+
+static int build_mu_tb61(DataFXP56* d, int16_t cap){
+ int sh = 0; while((254 << sh) < cap) sh++;
+ int16_t M[2][Q], *cur = M[0], *nxt = M[1];
+ for(int q = 0; q < Q; q++) cur[q] = INF16;
+ for(int t = 0; t < T_TB57; t++){
+  const byte* trt = d->tr[t]; const int16_t* gt = d->g[t];
+  for(int q = 0; q < Q; q++){
+   int16_t v = gt[q], vp = cur[trt[q]]; if(vp < v) v = vp;
+   nxt[q] = v; int qv = v >> sh; d->mu[t][q] = (qv >= 255) ? 255 : (byte)qv;
+  }
+  int16_t* tm = cur; cur = nxt; nxt = tm;
+ }
+ return sh;
+}
+
+static void build_dual_tb61(const DataFXP56* d, DualTB61* db, int s0, int16_t cap){
+ init_qpt56();
+ uint32_t inv_q = (cap > 0) ? ((254u << 16) / (uint32_t)cap) : 0u;
+ db->mult_lo = (cap > 0) ? (((uint32_t)cap << 16) / 254u) : 0u;
+ alignas(32) byte A[2][Q][32]; byte (*cur)[32] = A[0], (*nxt)[32] = A[1];
+ const __m256i v_inf = _mm256_set1_epi8((char)255);
+ const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
+ for(int q = 0; q < Q; q++) _mm256_storeu_si256((__m256i*)cur[q], v_inf);
+ byte qrow[Q];
+ for(int t = MEM; t < T_TB57; t++){
+  const int16_t* gt = d->g[t];
+  for(int q = 0; q < Q; q++){ int16_t gv = gt[q]; if(gv > cap) qrow[q] = 255; else qrow[q] = (cap > 0) ? (byte)(((uint32_t)gv * inv_q) >> 16) : 0; }
+  const byte* trt = d->tr[t]; const tag* dtt = d->dt[t];
+  int do_s = (t >= FP_END56) && (((t - FP_END56) & 1) == 0), row = (t - FP_END56) >> 1;
+  for(int q = 0; q < Q/2; q++){
+   tag dt = dtt[q]; __m256i sh = _mm256_set_m128i(SHUF16_V56[(dt>>4)&15], SHUF16_V56[dt&15]);
+   int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
+   __m256i r0 = _mm256_min_epu8(_mm256_loadu_si256((const __m256i*)cur[p0]), _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(_mm256_loadu_si256((const __m256i*)cur[p0^1]), clr0), sh), _mm256_set1_epi8((char)qrow[q])));
+   __m256i r1 = _mm256_min_epu8(_mm256_loadu_si256((const __m256i*)cur[p1]), _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(_mm256_loadu_si256((const __m256i*)cur[p1^1]), clr0), sh), _mm256_set1_epi8((char)qrow[q1])));
+   _mm256_storeu_si256((__m256i*)nxt[q], r0); _mm256_storeu_si256((__m256i*)nxt[q1], r1);
+   if(do_s){ _mm256_storeu_si256((__m256i*)db->nu[row][q], r0); _mm256_storeu_si256((__m256i*)db->nu[row][q1], r1); }
+  }
+  if(t == T_TB57 - 1) _mm256_storeu_si256((__m256i*)db->nu_root, _mm256_loadu_si256((const __m256i*)nxt[s0]));
+  byte (*tmp)[32] = cur; cur = nxt; nxt = tmp;
+ }
+}
+
+static inline int pruned_tb61(const DataFXP56* d, const DualTB61* db, int sh1, int t, int q, int c, int eff, tag b){
+ if(c + ((int)d->mu[t][q] << sh1) > eff) return 1;
+ if(t >= FP_END56){
+  int off = t - FP_END56;
+  if(!(off & 1)){
+   const byte* r = db->nu[off >> 1][q];
+   byte a = r[b & 15], e = r[16 + ((b >> 4) & 15)], lb = a > e ? a : e;
+   if(lb == 255 || c + (int)(((uint32_t)lb * db->mult_lo) >> 16) > eff) return 1;
+  }else if(off > 0){
+   int p = d->tr[t][q]; const byte* rs = db->nu[off >> 1][p];
+   byte a = rs[b & 15], e = rs[16 + ((b >> 4) & 15)], lbs = a > e ? a : e;
+   if(lbs < 255 && c + (int)(((uint32_t)lbs * db->mult_lo) >> 16) <= eff) return 0;
+   int w = c + d->g[t][q]; if(w > eff) return 1;
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)]; if(!nb) return 0;
+   const byte* rl = db->nu[off >> 1][p ^ 1];
+   byte al = rl[nb & 15], el = rl[16 + ((nb >> 4) & 15)], lbl = al > el ? al : el;
+   if(lbl == 255 || w + (int)(((uint32_t)lbl * db->mult_lo) >> 16) > eff) return 1;
+  }
+ }
+ return 0;
+}
+
+typedef struct { int best, cap, len; int path[T_TB57], ans[T_TB57]; } WrapSearch61;
+
+static void walk_tb_m1_61(const DataFXP56* d, WrapSearch61* s, int sh1, int* e_left, int t, int q, int c, tag b, int l){
+ if(*e_left < 0) return;
+ int eff = s->best < s->cap ? s->best : s->cap;
+ if(t < 0 || c + ((int)d->mu[t][q] << sh1) > eff) return;
+ int k = MEM + 31 - __builtin_clz((unsigned)b);
+ while(t >= FP_END56){
+  if(c + ((int)d->mu[t][q] << sh1) > eff) return;
+  if(--(*e_left) < 0) return;
+  int w = c + d->g[t][q];
+  if(w <= eff && w < s->best){
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
+   else if(t > 0 && w + ((int)d->mu[t-1][d->tr[t][q]^1] << sh1) <= eff){
+    s->path[l] = t; walk_tb_m1_61(d, s, sh1, e_left, t-1, d->tr[t][q]^1, w, nb, l+1);
+    if(*e_left < 0) return;
+    eff = s->best < s->cap ? s->best : s->cap;
+   }
+  }
+  q = d->tr[t--][q];
+ }
+ if(t >= k && c + ((int)d->mu[t][q] << sh1) <= eff){
+  while(t > k) q = d->tr[t--][q];
+  if(--(*e_left) < 0) return;
+  int w = c + d->g[t][q];
+  if(w <= eff && w < s->best){
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); }
+   else if(t > 0 && w + ((int)d->mu[t-1][d->tr[t][q]^1] << sh1) <= eff){
+    s->path[l] = t; walk_tb_m1_61(d, s, sh1, e_left, t-1, d->tr[t][q]^1, w, nb, l+1);
+   }
+  }
+ }
+}
+
+static void walk_tb_qpt_61(const DataFXP56* d, const DualTB61* db, WrapSearch61* s, int sh1, int t, int q, int c, tag b, int l){
+ int eff = s->best < s->cap ? s->best : s->cap;
+ if(t < 0 || pruned_tb61(d, db, sh1, t, q, c, eff, b)) return;
+ int k = MEM + 31 - __builtin_clz((unsigned)b);
+ while(t >= FP_END56){
+  if(pruned_tb61(d, db, sh1, t, q, c, eff, b)) return;
+  int w = c + d->g[t][q];
+  if(w <= eff && w < s->best){
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = w; }
+   else if(t > 0 && !pruned_tb61(d, db, sh1, t-1, d->tr[t][q]^1, w, eff, nb)){
+    s->path[l] = t; walk_tb_qpt_61(d, db, s, sh1, t-1, d->tr[t][q]^1, w, nb, l+1);
+    eff = s->best < s->cap ? s->best : s->cap;
+   }
+  }
+  q = d->tr[t--][q];
+ }
+ if(t >= k && c + ((int)d->mu[t][q] << sh1) <= eff){
+  while(t > k) q = d->tr[t--][q];
+  int w = c + d->g[t][q];
+  if(w <= eff && w < s->best){
+   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
+   if(!nb){ s->best = w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); }
+   else if(t > 0 && w + ((int)d->mu[t-1][d->tr[t][q]^1] << sh1) <= eff){
+    s->path[l] = t; walk_tb_qpt_61(d, db, s, sh1, t-1, d->tr[t][q]^1, w, nb, l+1);
+   }
+  }
+ }
+}
+
+__declspec(dllexport) void go61_tbcc_e2e(const double* z, const tag* h, int n, int rank, int use_qpt, byte* out, int* out_ok, double* out_times, double* diag){
+ init_par6_56(); init_qpt56();
+ int8_t yq[2 * T_TB57];
+ LARGE_INTEGER f, a, b, s1, s2; QueryPerformanceFrequency(&f);
+ int wava_pass = 0, ml_pass = 0, tot_surv = 0, tot_searched = 0, tot_qpt = 0, failed_wava = 0;
+ double t_scan = 0.0;
  for(int w = 0; w < n; w++){
   const double* zw = z + w * 2 * T_TB57;
-  for(int i = 0; i < 2 * T_TB57; i++){ int v = (int)lrint(zw[i] * 16.0); if(v > 63) v = 63; else if(v < -63) v = -63; yq[i] = (int8_t)v; }
+  byte* ow = out + w * T_TB57;
+  out_ok[w] = 0;
+  quant_bfp_tb61(zw, yq);
   QueryPerformanceCounter(&a);
-  int ok = wava_tier0_tb57(yq, h, u);
-  QueryPerformanceCounter(&b);
-  t_wava += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
-  if(ok){ wava_pass++; continue; }
-  failed++;
+  if(wava_tier0_tb57(yq, h, ow)){
+   QueryPerformanceCounter(&b);
+   out_times[w] = (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+   out_ok[w] = 1; wava_pass++; continue;
+  }
+  failed_wava++;
   int cs[Q];
-  QueryPerformanceCounter(&a);
-  scan_all_wraps_tb57(yq, cs);
-  QueryPerformanceCounter(&b);
-  t_scan += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+  QueryPerformanceCounter(&s1); scan_wraps_2d_tb61(yq, cs); QueryPerformanceCounter(&s2);
+  t_scan += (double)(s2.QuadPart - s1.QuadPart) * 1e6 / f.QuadPart;
   int bests = 0; for(int q = 1; q < Q; q++) if(cs[q] < cs[bests]) bests = q;
-  DataFXP56 d; fwd_wrap_tb57(yq, h, bests, &d, u);
-  int16_t cap = select_rank16_len57(d.m, T_TB57, rank);
-  int surv = 0;
-  for(int q = 0; q < Q; q++) if(cs[q] - cs[bests] <= cap) surv++;
-  tot_surv += surv;
+  int dmin = cs[bests];
+  DataFXP56 d; byte u_tmp[T_TB57];
+  fwd_wrap_tb57(yq, h, bests, &d, u_tmp);
+  if(!d.syn){
+   memcpy(ow, u_tmp, T_TB57); out_ok[w] = 1; ml_pass++;
+   QueryPerformanceCounter(&b);
+   out_times[w] = (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+   continue;
+  }
+  int cap_glob = select_rank16_len57(d.m, T_TB57, rank);
+  int widx[Q], wdw[Q], nsurv = 0;
+  for(int s0 = 0; s0 < Q; s0++){
+   int dw = cs[s0] - dmin;
+   if(dw <= cap_glob){
+    int p = nsurv++;
+    while(p > 0 && wdw[p-1] > dw){ wdw[p] = wdw[p-1]; widx[p] = widx[p-1]; p--; }
+    wdw[p] = dw; widx[p] = s0;
+   }
+  }
+  tot_surv += nsurv;
+  int best_glob = cap_glob + 1;
+  byte best_u[T_TB57];
+  for(int wi = 0; wi < nsurv; wi++){
+   int s0 = widx[wi], dw = wdw[wi];
+   if(dw >= best_glob) break;
+   tot_searched++;
+   if(wi > 0) fwd_wrap_tb57(yq, h, s0, &d, u_tmp);
+   if(!d.syn){ best_glob = dw; memcpy(best_u, u_tmp, T_TB57); break; }
+   int wcap = (best_glob <= cap_glob ? (best_glob - 1) : cap_glob) - dw;
+   if(wcap < 0) continue;
+   int sh1 = build_mu_tb61(&d, (int16_t)wcap);
+   if(((int)d.mu[T_TB57-1][s0] << sh1) > wcap) continue;
+   WrapSearch61 ws; ws.cap = wcap; ws.best = wcap + 1; ws.len = 0;
+   int e_left = use_qpt ? 256 : 2000000000;
+   walk_tb_m1_61(&d, &ws, sh1, &e_left, T_TB57-1, s0, 0, d.syn, 0);
+   if(use_qpt && e_left < 0){
+    tot_qpt++;
+    DualTB61 db;
+    int eff = ws.best <= wcap ? ws.best : wcap;
+    build_dual_tb61(&d, &db, s0, (int16_t)eff);
+    byte a0 = db.nu_root[d.syn & 15], e0 = db.nu_root[16 + ((d.syn >> 4) & 15)];
+    if((a0 > e0 ? a0 : e0) < 255) walk_tb_qpt_61(&d, &db, &ws, sh1, T_TB57-1, s0, 0, d.syn, 0);
+   }
+   if(ws.len && (dw + ws.best) < best_glob){
+    best_glob = dw + ws.best;
+    int q = s0, j = 0;
+    for(int t = T_TB57-1; t >= 0; t--){
+     best_u[t] = (byte)(q >> (MEM-1));
+     int fl = j < ws.len && ws.ans[j] == t; j += fl;
+     q = d.tr[t][q] ^ fl;
+    }
+   }
+  }
+  if(best_glob <= cap_glob){ memcpy(ow, best_u, T_TB57); out_ok[w] = 1; }
+  QueryPerformanceCounter(&b);
+  out_times[w] = (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
  }
- out_stats[0] = t_wava / n;
- out_stats[1] = failed ? (t_scan / failed) : 0.0;
- out_stats[2] = failed ? ((double)tot_surv / failed) : 0.0;
- out_stats[3] = (double)wava_pass / n;
+ diag[0] = (double)wava_pass / n;
+ diag[1] = (double)ml_pass / n;
+ diag[2] = failed_wava ? (t_scan / failed_wava) : 0.0;
+ diag[3] = failed_wava ? ((double)tot_surv / failed_wava) : 0.0;
+ diag[4] = failed_wava ? ((double)tot_searched / failed_wava) : 0.0;
+ diag[5] = failed_wava ? ((double)tot_qpt / failed_wava) : 0.0;
 }
 
 // =========================================================================
@@ -4095,57 +4641,74 @@ __declspec(dllexport) void go59_forney(const double* z, const tag* h, double sig
 }
 
 // =========================================================================
-// 3D. REGISTER-ONLY JENSEN-CONVEX AVX2 PROPOSITION 9 LOG-MAP (32x-36x!)
-//     + <98 KiB NIBBLE-COMPRESSED 7-BIT-LLR int16 DECODER (go60_fxp_nib)
+// 3D. CANDIDATE-SHIFTED FE_UPWARD IEEE-754 REGISTER-ONLY JENSEN-AVX2 LOG-MAP
+//     100% formally admissible upper bound on eta_conv(x*,y) & eta_pi1(x*,y)
+//     across ALL SNRs (0..30+ dB, 0 violations, ZERO +1e-4 heuristic!)
 // =========================================================================
-static int lm60_ready = 0;
-static float S0_60F[64][2], S1_60F[64][2];
-static float KL_60[8], SLL_60[8], KH_60[8], SLH_60[8];
-static void init_lm60(void){
- if(lm60_ready) return;
- const double eps = 2e-6;
+static int lm61_ready = 0;
+static float KL_61[8], SLL_61[8], KH_61[8], SLH_61[8], K8_61[8], SL8_61[8];
+static void init_lm61(void){
+ if(lm61_ready) return;
+ init_par6_56();
  for(int i = 0; i < 8; i++){
   double d0 = 0.5 * i, d1 = 0.5 * (i + 1);
-  double v0 = log1p(exp(-d0)) + eps, v1 = log1p(exp(-d1)) + eps;
-  KL_60[i] = (float)v0; SLL_60[i] = (float)(v1 - v0);
+  float k0 = nextafterf((float)log1p(exp(-d0)), INFINITY);
+  float k1 = nextafterf((float)log1p(exp(-d1)), INFINITY);
+  float sl = nextafterf((float)((double)k1 - (double)k0), INFINITY);
+  if(sl > 0.0f) sl = 0.0f;
+  KL_61[i] = k0; SLL_61[i] = sl;
  }
  for(int i = 0; i < 7; i++){
   double d0 = 4.0 + i, d1 = 5.0 + i;
-  double v0 = log1p(exp(-d0)) + eps, v1 = log1p(exp(-d1)) + eps;
-  KH_60[i] = (float)v0; SLH_60[i] = (float)(v1 - v0);
+  float k0 = nextafterf((float)log1p(exp(-d0)), INFINITY);
+  float k1 = nextafterf((float)log1p(exp(-d1)), INFINITY);
+  float sl = nextafterf((float)((double)k1 - (double)k0), INFINITY);
+  if(sl > 0.0f) sl = 0.0f;
+  KH_61[i] = k0; SLH_61[i] = sl;
  }
- KH_60[7] = (float)(log1p(exp(-11.0)) + eps); SLH_60[7] = 0.0f;
- for(int q = 0; q < 64; q++){
-  for(int b = 0; b < 2; b++){
-   int reg = q | (b << 6);
-   S0_60F[q][b] = (__builtin_parity(reg & 0133) & 1) ? -1.0f : 1.0f;
-   S1_60F[q][b] = (__builtin_parity(reg & 0171) & 1) ? -1.0f : 1.0f;
-  }
+ KH_61[7] = nextafterf((float)log1p(exp(-11.0)), INFINITY); SLH_61[7] = 0.0f;
+ for(int i = 0; i < 7; i++){
+  double d0 = (double)i, d1 = (double)(i + 1);
+  float k0 = nextafterf((float)log1p(exp(-d0)), INFINITY);
+  float k1 = nextafterf((float)log1p(exp(-d1)), INFINITY);
+  float sl = nextafterf((float)((double)k1 - (double)k0), INFINITY);
+  if(sl > 0.0f) sl = 0.0f;
+  K8_61[i] = k0; SL8_61[i] = sl;
  }
- lm60_ready = 1;
+ K8_61[7] = nextafterf((float)log1p(exp(-7.0)), INFINITY); SL8_61[7] = 0.0f;
+ lm61_ready = 1;
 }
 
-static inline __m256 jac_jensen_avx2(__m256 a, __m256 b, __m256 klo, __m256 sllo, __m256 khi, __m256 slhi){
- const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
- const __m256 v_ninf_chk = _mm256_set1_ps(-1e25f);
- __m256 mx = _mm256_max_ps(a, b);
- __m256 mn = _mm256_min_ps(a, b);
+static inline __attribute__((always_inline)) __m256 jac_up16_61(__m256 a, __m256 b, __m256 klo, __m256 sllo, __m256 khi, __m256 slhi){
+ const __m256 v_sgn = _mm256_set1_ps(-0.0f), v_ninf_chk = _mm256_set1_ps(-1e35f);
+ __m256 mx = _mm256_max_ps(a, b), mn = _mm256_min_ps(a, b);
  __m256 ok = _mm256_cmp_ps(mn, v_ninf_chk, _CMP_GT_OQ);
- __m256 d = _mm256_and_ps(_mm256_sub_ps(mx, mn), v_abs);
+ __m256 d = _mm256_xor_ps(_mm256_sub_ps(mn, mx), v_sgn); // exact lower bound under FE_UPWARD
  __m256 is_hi = _mm256_cmp_ps(d, _mm256_set1_ps(4.0f), _CMP_GE_OQ);
  __m256 u_lo = _mm256_mul_ps(d, _mm256_set1_ps(2.0f));
- __m256 u_hi = _mm256_min_ps(_mm256_sub_ps(d, _mm256_set1_ps(4.0f)), _mm256_set1_ps(7.0f));
+ __m256 u_hi = _mm256_min_ps(_mm256_xor_ps(_mm256_sub_ps(_mm256_set1_ps(4.0f), d), v_sgn), _mm256_set1_ps(7.0f));
  __m256 u = _mm256_blendv_ps(u_lo, u_hi, is_hi);
  __m256 fl = _mm256_floor_ps(u);
- __m256 frac = _mm256_sub_ps(u, fl);
+ __m256 frac = _mm256_xor_ps(_mm256_sub_ps(fl, u), v_sgn);
  __m256i idx = _mm256_cvttps_epi32(fl);
  __m256 k0 = _mm256_blendv_ps(_mm256_permutevar8x32_ps(klo, idx), _mm256_permutevar8x32_ps(khi, idx), is_hi);
  __m256 sl = _mm256_blendv_ps(_mm256_permutevar8x32_ps(sllo, idx), _mm256_permutevar8x32_ps(slhi, idx), is_hi);
- __m256 corr = _mm256_and_ps(_mm256_add_ps(k0, _mm256_mul_ps(frac, sl)), ok);
- return _mm256_add_ps(mx, corr);
+ return _mm256_add_ps(mx, _mm256_and_ps(_mm256_add_ps(k0, _mm256_mul_ps(frac, sl)), ok));
 }
 
-static inline void xor_perm16_60(__m256 lo, __m256 hi, int ht, __m256* out_lo, __m256* out_hi){
+static inline __attribute__((always_inline)) __m256 jac_up8_61(__m256 a, __m256 b, __m256 k8, __m256 sl8){
+ const __m256 v_sgn = _mm256_set1_ps(-0.0f), v_ninf_chk = _mm256_set1_ps(-1e35f);
+ __m256 mx = _mm256_max_ps(a, b), mn = _mm256_min_ps(a, b);
+ __m256 ok = _mm256_cmp_ps(mn, v_ninf_chk, _CMP_GT_OQ);
+ __m256 d = _mm256_xor_ps(_mm256_sub_ps(mn, mx), v_sgn);
+ __m256 u = _mm256_min_ps(d, _mm256_set1_ps(7.0f));
+ __m256 fl = _mm256_floor_ps(u);
+ __m256 frac = _mm256_xor_ps(_mm256_sub_ps(fl, u), v_sgn);
+ __m256i idx = _mm256_cvttps_epi32(fl);
+ return _mm256_add_ps(mx, _mm256_and_ps(_mm256_add_ps(_mm256_permutevar8x32_ps(k8, idx), _mm256_mul_ps(frac, _mm256_permutevar8x32_ps(sl8, idx))), ok));
+}
+
+static inline __attribute__((always_inline)) void xor_perm16_61(__m256 lo, __m256 hi, int ht, __m256* out_lo, __m256* out_hi){
  int b01 = ht & 3;
  if(b01 == 1){ lo = _mm256_permute_ps(lo, 0xB1); hi = _mm256_permute_ps(hi, 0xB1); }
  else if(b01 == 2){ lo = _mm256_permute_ps(lo, 0x4E); hi = _mm256_permute_ps(hi, 0x4E); }
@@ -4154,345 +4717,98 @@ static inline void xor_perm16_60(__m256 lo, __m256 hi, int ht, __m256* out_lo, _
  if(ht & 8){ *out_lo = hi; *out_hi = lo; } else { *out_lo = lo; *out_hi = hi; }
 }
 
-static double logmap_supercode_avx2_60(const double* y, double inv_s2_d){
- const float inv_s2 = (float)inv_s2_d, NINF = -1e30f;
- const __m256 klo = _mm256_loadu_ps(KL_60), sllo = _mm256_loadu_ps(SLL_60);
- const __m256 khi = _mm256_loadu_ps(KH_60), slhi = _mm256_loadu_ps(SLH_60);
- alignas(32) float lA[2][64], mA[2][64], bm_vec[32];
- float *lc = lA[0], *ln = lA[1], *mc = mA[0], *mn = mA[1];
- for(int q = 0; q < 64; q++){ lc[q] = NINF; mc[q] = NINF; }
- lc[0] = 0.0f; mc[0] = 0.0f;
- const __m256 v_ninf = _mm256_set1_ps(NINF);
- for(int t = 0; t < T; t++){
-  float y0 = (float)y[2*t] * inv_s2, y1 = (float)y[2*t+1] * inv_s2;
-  for(int j = 0; j < 32; j++) bm_vec[j] = y0 * S0_60F[2*j][0] + y1 * S1_60F[2*j][0];
-  int tail = (t >= T - MEM);
-  for(int j = 0; j < 32; j += 8){
-   __m256 a0 = _mm256_load_ps(lc + 2*j), a1 = _mm256_load_ps(lc + 2*j + 8);
-   __m256 l_e = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(_mm256_shuffle_ps(a0, a1, 0x88)), 0xD8));
-   __m256 l_o = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(_mm256_shuffle_ps(a0, a1, 0xDD)), 0xD8));
-   __m256 ma0 = _mm256_load_ps(mc + 2*j), ma1 = _mm256_load_ps(mc + 2*j + 8);
-   __m256 m_e = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(_mm256_shuffle_ps(ma0, ma1, 0x88)), 0xD8));
-   __m256 m_o = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(_mm256_shuffle_ps(ma0, ma1, 0xDD)), 0xD8));
-   __m256 w = _mm256_load_ps(bm_vec + j);
-   _mm256_store_ps(ln + j, jac_jensen_avx2(_mm256_add_ps(l_e, w), _mm256_sub_ps(l_o, w), klo, sllo, khi, slhi));
-   _mm256_store_ps(mn + j, _mm256_max_ps(_mm256_add_ps(m_e, w), _mm256_sub_ps(m_o, w)));
-   if(tail){ _mm256_store_ps(ln + j + 32, v_ninf); _mm256_store_ps(mn + j + 32, v_ninf); }
-   else{
-    _mm256_store_ps(ln + j + 32, jac_jensen_avx2(_mm256_sub_ps(l_e, w), _mm256_add_ps(l_o, w), klo, sllo, khi, slhi));
-    _mm256_store_ps(mn + j + 32, _mm256_max_ps(_mm256_sub_ps(m_e, w), _mm256_add_ps(m_o, w)));
-   }
-  }
-  float* tmp = lc; lc = ln; ln = tmp; tmp = mc; mc = mn; mn = tmp;
- }
- return (double)(lc[0] - mc[0]) + 1e-4;
+static inline __attribute__((always_inline)) void stage_dw_up_61(double y0, double y1, int pref, double inv_hi, double inv_lo, float dw[4]){
+ double d0 = (pref & 1) ? (2.0 * y0) : (-2.0 * y0);
+ double d1 = (pref & 2) ? (2.0 * y1) : (-2.0 * y1);
+ double d01 = d0 + d1;
+ dw[pref]     = 0.0f;
+ dw[pref ^ 1] = (float)(d0  * (d0  >= 0.0 ? inv_hi : inv_lo));
+ dw[pref ^ 2] = (float)(d1  * (d1  >= 0.0 ? inv_hi : inv_lo));
+ dw[pref ^ 3] = (float)(d01 * (d01 >= 0.0 ? inv_hi : inv_lo));
 }
 
-static double logmap_quot16_avx2_60(const double* y, const tag* h, double inv_s2_d){
- const float inv_s2 = (float)inv_s2_d, NINF = -1e30f;
- const __m256 klo = _mm256_loadu_ps(KL_60), sllo = _mm256_loadu_ps(SLL_60);
- const __m256 khi = _mm256_loadu_ps(KH_60), slhi = _mm256_loadu_ps(SLH_60);
- alignas(32) float lA[2][64][16], mA[2][64];
- float (*lc)[16] = lA[0], (*ln)[16] = lA[1], *mc = mA[0], *mn = mA[1];
- const __m256 v_ninf = _mm256_set1_ps(NINF);
- for(int q = 0; q < 64; q++){ mc[q] = NINF; _mm256_store_ps(lc[q], v_ninf); _mm256_store_ps(lc[q]+8, v_ninf); }
- lc[0][0] = 0.0f; mc[0] = 0.0f;
- for(int t = 0; t < T; t++){
-  float y0 = (float)y[2*t] * inv_s2, y1 = (float)y[2*t+1] * inv_s2;
-  int ht = h[t] & 15, tail = (t >= T - MEM), jmax = tail ? (1 << (T - 1 - t)) : 32;
-  for(int j = 0; j < jmax; j++){
-   int p0 = 2*j, p1 = p0 + 1;
-   float w = y0 * S0_60F[p0][0] + y1 * S1_60F[p0][0];
-   __m256 vw = _mm256_set1_ps(w);
-   __m256 e0 = _mm256_load_ps(lc[p0]), e1 = _mm256_load_ps(lc[p0]+8);
-   __m256 o0 = _mm256_load_ps(lc[p1]), o1 = _mm256_load_ps(lc[p1]+8);
-   _mm256_store_ps(ln[j],   jac_jensen_avx2(_mm256_add_ps(e0, vw), _mm256_sub_ps(o0, vw), klo, sllo, khi, slhi));
-   _mm256_store_ps(ln[j]+8, jac_jensen_avx2(_mm256_add_ps(e1, vw), _mm256_sub_ps(o1, vw), klo, sllo, khi, slhi));
-   float v0 = mc[p0] + w, v1 = mc[p1] - w; mn[j] = v0 > v1 ? v0 : v1;
-   if(!tail){
-    __m256 r0 = jac_jensen_avx2(_mm256_sub_ps(e0, vw), _mm256_add_ps(o0, vw), klo, sllo, khi, slhi);
-    __m256 r1 = jac_jensen_avx2(_mm256_sub_ps(e1, vw), _mm256_add_ps(o1, vw), klo, sllo, khi, slhi);
-    __m256 d0, d1; xor_perm16_60(r0, r1, ht, &d0, &d1);
-    _mm256_store_ps(ln[j+32], d0); _mm256_store_ps(ln[j+32]+8, d1);
-    float u0 = mc[p0] - w, u1 = mc[p1] + w; mn[j+32] = u0 > u1 ? u0 : u1;
-   }
-  }
-  if(tail) for(int q = jmax; q < 64; q++){ mn[q] = NINF; _mm256_store_ps(ln[q], v_ninf); _mm256_store_ps(ln[q]+8, v_ninf); }
-  float (*lt)[16] = lc; lc = ln; ln = lt; float *mt = mc; mc = mn; mn = mt;
- }
- return (double)(lc[0][h[T] & 15] - mc[0]) + 1e-4;
+#define DEF_LOGMAP_UP61(SUFFIX, JAC_EXPR) \
+__attribute__((noinline)) static double logmap_sc_up_##SUFFIX(const double* y, const byte* u_ref, double sigma){ \
+ const double inv_base = 1.0 / (sigma * sigma), inv_hi = inv_base * (1.0 + 1e-14), inv_lo = inv_base * (1.0 - 1e-14); \
+ const unsigned int old_csr = _mm_getcsr(); _mm_setcsr((old_csr & ~_MM_ROUND_MASK) | _MM_ROUND_UP); asm volatile("" ::: "memory"); \
+ const float NINF = -1e37f; \
+ const __m256 klo = _mm256_loadu_ps(KL_61), sllo = _mm256_loadu_ps(SLL_61), khi = _mm256_loadu_ps(KH_61), slhi = _mm256_loadu_ps(SLH_61); \
+ const __m256 k8  = _mm256_loadu_ps(K8_61), sl8  = _mm256_loadu_ps(SL8_61); (void)klo; (void)sllo; (void)khi; (void)slhi; (void)k8; (void)sl8; \
+ alignas(32) float lA[2][64], bm0[32], bm1[32]; float *lc = lA[0], *ln = lA[1]; \
+ const __m256 v_ninf = _mm256_set1_ps(NINF); for(int q = 0; q < 64; q++) lc[q] = NINF; lc[0] = 0.0f; \
+ int reg = 0; \
+ for(int t = 0; t < T; t++){ \
+  reg = (reg >> 1) | ((int)u_ref[t] << MEM); \
+  float dw[4]; stage_dw_up_61(y[2*t], y[2*t+1], ENC_PAR61[reg], inv_hi, inv_lo, dw); \
+  for(int j = 0; j < 32; j++){ int p = PAR6_56[j]; bm0[j] = dw[p]; bm1[j] = dw[p ^ 3]; } \
+  int tail = (t >= T - MEM); \
+  for(int j = 0; j < 32; j += 8){ \
+   __m256 a0 = _mm256_loadu_ps(lc + 2*j), a1 = _mm256_loadu_ps(lc + 2*j + 8); \
+   __m256 l_e = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(_mm256_shuffle_ps(a0, a1, 0x88)), 0xD8)); \
+   __m256 l_o = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(_mm256_shuffle_ps(a0, a1, 0xDD)), 0xD8)); \
+   __m256 w0 = _mm256_loadu_ps(bm0 + j), w1 = _mm256_loadu_ps(bm1 + j); \
+   _mm256_storeu_ps(ln + j, JAC_EXPR(_mm256_add_ps(l_e, w0), _mm256_add_ps(l_o, w1))); \
+   if(tail) _mm256_storeu_ps(ln + j + 32, v_ninf); \
+   else _mm256_storeu_ps(ln + j + 32, JAC_EXPR(_mm256_add_ps(l_e, w1), _mm256_add_ps(l_o, w0))); \
+  } \
+  float* tmp = lc; lc = ln; ln = tmp; \
+ } \
+ double res = (double)lc[0]; asm volatile("" ::: "memory"); _mm_setcsr(old_csr); return res; \
+} \
+__attribute__((noinline)) static double logmap_q16_up_##SUFFIX(const double* y, const byte* u_ref, const tag* h, double sigma){ \
+ const double inv_base = 1.0 / (sigma * sigma), inv_hi = inv_base * (1.0 + 1e-14), inv_lo = inv_base * (1.0 - 1e-14); \
+ const unsigned int old_csr = _mm_getcsr(); _mm_setcsr((old_csr & ~_MM_ROUND_MASK) | _MM_ROUND_UP); asm volatile("" ::: "memory"); \
+ const float NINF = -1e37f; \
+ const __m256 klo = _mm256_loadu_ps(KL_61), sllo = _mm256_loadu_ps(SLL_61), khi = _mm256_loadu_ps(KH_61), slhi = _mm256_loadu_ps(SLH_61); \
+ const __m256 k8  = _mm256_loadu_ps(K8_61), sl8  = _mm256_loadu_ps(SL8_61); (void)klo; (void)sllo; (void)khi; (void)slhi; (void)k8; (void)sl8; \
+ alignas(32) float lA[2][64][16]; float (*lc)[16] = lA[0], (*ln)[16] = lA[1]; \
+ const __m256 v_ninf = _mm256_set1_ps(NINF); \
+ for(int q = 0; q < 64; q++){ _mm256_storeu_ps(lc[q], v_ninf); _mm256_storeu_ps(lc[q]+8, v_ninf); } lc[0][0] = 0.0f; \
+ int reg = 0; \
+ for(int t = 0; t < T; t++){ \
+  reg = (reg >> 1) | ((int)u_ref[t] << MEM); \
+  float dw[4]; stage_dw_up_61(y[2*t], y[2*t+1], ENC_PAR61[reg], inv_hi, inv_lo, dw); \
+  int ht = h[t] & 15, tail = (t >= T - MEM), jmax = tail ? (1 << (T - 1 - t)) : 32; \
+  for(int j = 0; j < jmax; j++){ \
+   int p0 = 2*j, p1 = p0 + 1, par = PAR6_56[j]; \
+   __m256 vw0 = _mm256_set1_ps(dw[par]), vw1 = _mm256_set1_ps(dw[par ^ 3]); \
+   __m256 e0 = _mm256_loadu_ps(lc[p0]), e1 = _mm256_loadu_ps(lc[p0]+8); \
+   __m256 o0 = _mm256_loadu_ps(lc[p1]), o1 = _mm256_loadu_ps(lc[p1]+8); \
+   _mm256_storeu_ps(ln[j],   JAC_EXPR(_mm256_add_ps(e0, vw0), _mm256_add_ps(o0, vw1))); \
+   _mm256_storeu_ps(ln[j]+8, JAC_EXPR(_mm256_add_ps(e1, vw0), _mm256_add_ps(o1, vw1))); \
+   if(!tail){ \
+    __m256 r0v = JAC_EXPR(_mm256_add_ps(e0, vw1), _mm256_add_ps(o0, vw0)); \
+    __m256 r1v = JAC_EXPR(_mm256_add_ps(e1, vw1), _mm256_add_ps(o1, vw0)); \
+    __m256 d0, d1; xor_perm16_61(r0v, r1v, ht, &d0, &d1); \
+    _mm256_storeu_ps(ln[j+32], d0); _mm256_storeu_ps(ln[j+32]+8, d1); \
+   } \
+  } \
+  if(tail) for(int q = jmax; q < 64; q++){ _mm256_storeu_ps(ln[q], v_ninf); _mm256_storeu_ps(ln[q]+8, v_ninf); } \
+  float (*lt)[16] = lc; lc = ln; ln = lt; \
+ } \
+ double res = (double)lc[0][h[T] & 15]; asm volatile("" ::: "memory"); _mm_setcsr(old_csr); return res; \
 }
 
-__declspec(dllexport) void go60_forney_avx2(const double* z, const tag* h, double sigma, int n, double* out_sc, double* out_q16, double* out_times){
- init_lm60();
- double inv_s2 = 1.0 / (sigma * sigma);
+#define JAC16_CALL(A, B) jac_up16_61(A, B, klo, sllo, khi, slhi)
+#define JAC8_CALL(A, B)  jac_up8_61(A, B, k8, sl8)
+DEF_LOGMAP_UP61(k16, JAC16_CALL)
+DEF_LOGMAP_UP61(k8,  JAC8_CALL)
+#undef JAC16_CALL
+#undef JAC8_CALL
+
+__declspec(dllexport) void go61_forney_avx2(const double* z, const byte* u_ref, const tag* h, double sigma, int n, int use8, double* out_sc, double* out_q16, double* out_times){
+ init_lm61();
  LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f);
  double tsc = 0.0, tq16 = 0.0;
  for(int w = 0; w < n; w++){
-  const double* yw = z + w * 2 * T;
-  QueryPerformanceCounter(&a); out_sc[w] = logmap_supercode_avx2_60(yw, inv_s2); QueryPerformanceCounter(&b);
+  const double* yw = z + w * 2 * T; const byte* uw = u_ref + w * T;
+  QueryPerformanceCounter(&a); out_sc[w] = use8 ? logmap_sc_up_k8(yw, uw, sigma) : logmap_sc_up_k16(yw, uw, sigma); QueryPerformanceCounter(&b);
   tsc += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
-  QueryPerformanceCounter(&a); out_q16[w] = logmap_quot16_avx2_60(yw, h, inv_s2); QueryPerformanceCounter(&b);
+  QueryPerformanceCounter(&a); out_q16[w] = use8 ? logmap_q16_up_k8(yw, uw, h, sigma) : logmap_q16_up_k16(yw, uw, h, sigma); QueryPerformanceCounter(&b);
   tq16 += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
  }
  out_times[0] = tsc / n;
  out_times[1] = tq16 / n;
-}
-
-static inline __m128i pack_nib_60(__m256i r){
- const __m256i v239 = _mm256_set1_epi8((char)239), v255 = _mm256_set1_epi8((char)255), v0f = _mm256_set1_epi8(0x0F);
- __m256i q = _mm256_or_si256(_mm256_min_epu8(r, v239), _mm256_cmpeq_epi8(r, v255));
- __m256i nib = _mm256_and_si256(_mm256_srli_epi16(q, 4), v0f);
- return _mm_or_si128(_mm256_castsi256_si128(nib), _mm_slli_epi16(_mm256_extracti128_si256(nib, 1), 4));
-}
-
-static inline byte mx_dnib_60(const byte* r, tag b){ byte a = r[b&15]&15, e = r[(b>>4)&15]>>4; return a > e ? a : e; }
-
-typedef struct {
- alignas(32) byte nu[S2_ROWS56][Q][16];
- alignas(32) byte nu_root[32];
- int shift_q;
-} Dual16FXPNib60;
-
-static void build_dual_fxp_nib60(const DataFXP56* d, Dual16FXPNib60* db, int16_t cap){
- init_qpt56();
- int sh = 0; while((254 << sh) < cap) sh++;
- db->shift_q = sh;
- alignas(32) __m256i bufA[Q], bufB[Q]; __m256i *cur = bufA, *nxt = bufB;
- const __m256i v_inf = _mm256_set1_epi8((char)255);
- const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
- for(int q = 0; q < Q; q++) cur[q] = v_inf;
- byte qrow[Q];
- for(int t = MEM; t < T; t++){
-  const int16_t* gt = d->g[t];
-  int qmax = (t >= T - MEM) ? (1 << (T - 1 - t)) : Q;
-  for(int q = 0; q < qmax; q++){ int16_t gv = gt[q]; if(gv > cap) qrow[q] = 255; else { int v = gv >> sh; qrow[q] = (v > 254) ? 254 : (byte)v; } }
-  const byte* trt = d->tr[t]; const tag* dtt = d->dt[t];
-  int do_store = (t >= FP_END56) && (((t - FP_END56) & 1) == 0);
-  int row = (t - FP_END56) >> 1;
-  if(t >= T - MEM){
-   for(int q = 0; q < qmax; q++){
-    tag dt = dtt[q]; __m256i shuf = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]); int p0 = trt[q];
-    __m256i r0 = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), shuf), _mm256_set1_epi8((char)qrow[q])));
-    nxt[q] = r0;
-    if(do_store) _mm_store_si128((__m128i*)db->nu[row][q], pack_nib_60(r0));
-   }
-  }else{
-   for(int q = 0; q < Q/2; q++){
-    tag dt = dtt[q]; __m256i shuf = _mm256_set_m128i(SHUF16_V56[(dt >> 4) & 15], SHUF16_V56[dt & 15]);
-    int q1 = q + Q/2, p0 = trt[q], p1 = trt[q1];
-    __m256i r0 = _mm256_min_epu8(cur[p0], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p0^1], clr0), shuf), _mm256_set1_epi8((char)qrow[q])));
-    __m256i r1 = _mm256_min_epu8(cur[p1], _mm256_adds_epu8(_mm256_shuffle_epi8(_mm256_and_si256(cur[p1^1], clr0), shuf), _mm256_set1_epi8((char)qrow[q1])));
-    nxt[q] = r0; nxt[q1] = r1;
-    if(do_store){ _mm_store_si128((__m128i*)db->nu[row][q], pack_nib_60(r0)); _mm_store_si128((__m128i*)db->nu[row][q1], pack_nib_60(r1)); }
-   }
-  }
-  if(t == T - 1) _mm256_store_si256((__m256i*)db->nu_root, nxt[0]);
-  __m256i* tm = cur; cur = nxt; nxt = tm;
- }
-}
-
-static inline int lb_fxp_nib60(const DataFXP56* d, const Dual16FXPNib60* db, int sh1, int t, int q, tag b){
- int lb = (int)d->mu[t][q] << sh1;
- if(t >= FP_END56){
-  int off = t - FP_END56;
-  if(!(off & 1)){
-   byte m = mx_dnib_60(db->nu[off >> 1][q], b);
-   if(m == 15) return INF16;
-   int lbq = ((int)m << (db->shift_q + 4));
-   if(lbq > lb) lb = lbq;
-  }else if(off > 0){
-   int p = d->tr[t][q];
-   byte ms = mx_dnib_60(db->nu[off >> 1][p], b);
-   int lbs = (ms == 15) ? INF16 : ((int)ms << (db->shift_q + 4));
-   int g = d->g[t][q]; tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
-   int lbl = !nb ? g : (mx_dnib_60(db->nu[off >> 1][p ^ 1], nb) == 15 ? INF16 : (g + ((int)mx_dnib_60(db->nu[off >> 1][p ^ 1], nb) << (db->shift_q + 4))));
-   int lbq = lbs < lbl ? lbs : lbl;
-   if(lbq >= INF16) return INF16;
-   if(lbq > lb) lb = lbq;
-  }
- }
- return lb;
-}
-
-static void walk_fxp_fb_nib60(const DataFXP56* d, const Dual16FXPNib60* db, SeedFXP56* s, int sh1, int t, int q, int16_t c, tag b, int l){
- SAMPLE_SP(); INC_NODE();
- int16_t eff = s->best < s->cap ? s->best : s->cap;
- if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
- int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
- while(t >= end){
-  if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
-  INC_EDGE(); int w = c + d->g[t][q];
-  if(w <= eff && w < s->best){
-   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
-   if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; }
-   else if(t > 0 && w + lb_fxp_nib60(d, db, sh1, t-1, d->tr[t][q]^1, nb) <= eff){ s->path[l] = t; walk_fxp_fb_nib60(d, db, s, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; }
-  }
-  q = d->tr[t--][q];
- }
- if(t < k) return;
- while(t > k) q = d->tr[t--][q];
- INC_EDGE(); int w = c + d->g[t][q];
- if(w <= eff && w < s->best){
-  tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
-  if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); }
-  else if(t > 0 && w + ((int)d->mu[t-1][d->tr[t][q]^1] << sh1) <= eff){ s->path[l] = t; walk_fxp_fb_nib60(d, db, s, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); }
- }
-}
-
-static void walk_fxp_post_nib60(const DataFXP56* d, const Dual16FXPNib60* db, SeedFXP56* s, const PNode* post, const byte* slot, int sh1, int t, int q, int16_t c, tag b, int l){
- SAMPLE_SP(); INC_NODE();
- int16_t eff = s->best < s->cap ? s->best : s->cap;
- if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
- int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
- while(t >= end && q != d->wp[t]){
-  if(c + lb_fxp_nib60(d, db, sh1, t, q, b) > eff) return;
-  INC_EDGE(); int w = c + d->g[t][q];
-  if(w <= eff && w < s->best){
-   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
-   if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)w; }
-   else if(t > 0 && w + lb_fxp_nib60(d, db, sh1, t-1, d->tr[t][q]^1, nb) <= eff){ s->path[l] = t; walk_fxp_post_nib60(d, db, s, post, slot, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); eff = s->best < s->cap ? s->best : s->cap; }
-  }
-  q = d->tr[t--][q];
- }
- if(t < end){
-  if(t < k) return;
-  while(t > k) q = d->tr[t--][q];
-  INC_EDGE(); int w = c + d->g[t][q];
-  if(w <= eff && w < s->best){
-   tag nb = b ^ d->dt[t][q & (Q/2 - 1)];
-   if(!nb){ s->best = (int16_t)w; s->path[l] = t; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); }
-   else if(t > 0 && w + ((int)d->mu[t-1][d->tr[t][q]^1] << sh1) <= eff){ s->path[l] = t; walk_fxp_post_nib60(d, db, s, post, slot, sh1, t-1, d->tr[t][q]^1, (int16_t)w, nb, l+1); }
-  }
-  return;
- }
- if(s->cut && t >= s->idx[0] && slot[b & 255] != 255){ probe_post_fxp56(d, s, post, slot, t, b, c, l); eff = s->best < s->cap ? s->best : s->cap; }
- for(int j = s->cut; j < s->n && s->idx[j] <= t; j++){
-  int i = s->idx[j]; if(i < end && i != k) continue;
-  int a = c + s->gap[j]; if(a > eff || a >= s->best) continue;
-  tag rem = b ^ s->wtag[j];
-  if(!rem){ INC_EDGE(); s->best = (int16_t)a; s->path[l] = i; s->len = l+1; memcpy(s->ans, s->path, (l+1)*sizeof(int)); eff = (int16_t)a; continue; }
-  if(a + s->min2[j] > eff) continue;
-  INC_EDGE();
-  if(a + s->min2u[j] <= eff){
-   int atj = s->at[j];
-   if(atj >= 0 && a + lb_fxp_nib60(d, db, sh1, atj, s->state[j], rem) <= eff){ s->path[l] = i; walk_fxp_post_nib60(d, db, s, post, slot, sh1, atj, s->state[j], (int16_t)a, rem, l+1); eff = s->best < s->cap ? s->best : s->cap; }
-  }else if(s->cut){
-   int tj = s->back[j];
-   if(tj >= s->idx[0] && slot[rem & 255] != 255){ s->path[l] = i; probe_post_fxp56(d, s, post, slot, tj, rem, (int16_t)a, l+1); eff = s->best < s->cap ? s->best : s->cap; }
-  }
- }
-}
-
-__attribute__((noinline)) static void tier3_fxp_fb_nib60(const DataFXP56* d, SeedFXP56* s, int sh1){
- SAMPLE_SP(); int16_t eff = s->best < s->cap ? s->best : s->cap;
- Dual16FXPNib60 db; build_dual_fxp_nib60(d, &db, eff);
- byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
- if((a0 > e0 ? a0 : e0) == 255) return;
- walk_fxp_fb_nib60(d, &db, s, sh1, T-1, 0, 0, d->syn, 0);
-}
-
-__attribute__((noinline)) static void tier3_fxp_post_nib60(const DataFXP56* d, SeedFXP56* s, const PNode* post, const byte* slot, int sh1){
- SAMPLE_SP(); int16_t eff = s->best < s->cap ? s->best : s->cap;
- Dual16FXPNib60 db; build_dual_fxp_nib60(d, &db, eff);
- byte a0 = db.nu_root[d->syn & 15], e0 = db.nu_root[16 + ((d->syn >> 4) & 15)];
- if((a0 > e0 ? a0 : e0) == 255) return;
- tag b = d->syn;
- if(s->cut && slot[b & 255] != 255){ probe_post_fxp56(d, s, post, slot, T-1, b, 0, 0); eff = s->best < s->cap ? s->best : s->cap; }
- int end = 16 + MEM, k = MEM + 31 - __builtin_clz((unsigned)b);
- RootOrdF57 ord[32]; int nord = 0;
- for(int j = s->cut; j < s->n; j++){
-  int i = s->idx[j]; if(i < end && i != k) continue;
-  int gj = s->gap[j]; if(gj > eff || gj >= s->best) continue;
-  tag rem = b ^ s->wtag[j];
-  if(!rem){ INC_EDGE(); s->best = (int16_t)gj; s->ans[0] = i; s->len = 1; eff = (int16_t)gj; continue; }
-  if(gj + s->min2[j] > eff) continue;
-  INC_EDGE();
-  if(gj + s->min2u[j] <= eff){
-   int atj = s->at[j];
-   if(atj >= 0){
-    int fj = gj + lb_fxp_nib60(d, &db, sh1, atj, s->state[j], rem);
-    if(fj <= eff && fj < s->best){ int p = nord++; while(p > 0 && ord[p-1].f > fj){ ord[p] = ord[p-1]; p--; } ord[p] = (RootOrdF57){fj, j}; }
-   }
-  }else if(s->cut){
-   int tj = s->back[j];
-   if(tj >= s->idx[0] && slot[rem & 255] != 255){ s->path[0] = i; probe_post_fxp56(d, s, post, slot, tj, rem, (int16_t)gj, 1); eff = s->best < s->cap ? s->best : s->cap; }
-  }
- }
- for(int m = 0; m < nord; m++){
-  eff = s->best < s->cap ? s->best : s->cap;
-  if(ord[m].f > eff || ord[m].f >= s->best) break;
-  int j = ord[m].j, i = s->idx[j]; s->path[0] = i;
-  walk_fxp_post_nib60(d, &db, s, post, slot, sh1, s->at[j], s->state[j], s->gap[j], b ^ s->wtag[j], 1);
- }
-}
-
-__attribute__((noinline)) static void run_fxp_sb_post_nib60(const int8_t* yq, const tag* h, int rank, byte* u, double* cost){
- SAMPLE_SP(); DataFXP56 d; fast_fxp56(yq, h, &d, u);
- *cost = 0.0; if(!d.syn) return; *cost = INFINITY;
- int16_t cap = select_rank16_56(d.m, rank);
- SeedFXP56 s; s.limit = T; s.best = INF16; s.len = 0; s.cap = cap;
- if(rank > 16){
-  int16_t cap8 = select_rank16_56(d.m, 8);
-  if(cap8 < cap){
-   init_seeds_fxp56(&d, &s, cap8, 32);
-   if(s.n <= 32){
-    for(int j = 0; j < s.n; j++) if(s.wtag[j] == d.syn && s.gap[j] < s.best){ s.best = s.gap[j]; s.ans[0] = s.idx[j]; s.len = 1; }
-    int e_left = 256; walk_fxp_b8(&d, &s, cap8, &e_left, T-1, 0, 0, d.syn, 0);
-    if(e_left >= 0 && s.len){
-     *cost = (double)s.best / 16.0;
-     int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = (byte)(q >> (MEM-1)); int fl = j < s.len && s.ans[j] == t; j += fl; q = d.tr[t][q] ^ fl; }
-     return;
-    }
-   }
-  }
- }
- int sh1 = build_mu_fxp56(&d, cap);
- PNode post[255]; byte slot[256];
- init_seeds_fxp56(&d, &s, cap, rank);
- if(s.n != rank){
-  int e_left = E2_BUDGET; walk_fxp_fb_cap(&d, &s, sh1, &e_left, T-1, 0, 0, d.syn, 0);
-  if(e_left < 0) tier3_fxp_fb_nib60(&d, &s, sh1);
- }else{
-  int e_b = E2_BUDGET / 2; s.cut = s.total = 0; memset(slot, 255, sizeof slot);
-  for(int j = 0; j < rank - 1 && s.total < 255 && e_b >= 0; j++){
-   int pre = s.total, i = s.idx[j];
-   build_post_fxp56(&d, &s, post, slot, sh1, &e_b, i, s.at[j], s.state[j], s.wtag[j], s.gap[j], 255);
-   if(e_b < 0 || s.total == 256){ for(int m2 = 0; m2 < 256; m2++) while(slot[m2] != 255 && slot[m2] >= pre) slot[m2] = post[slot[m2]].link; s.total = pre; break; }
-   s.cut++;
-  }
-  for(int j = s.cut; j < s.n; j++){
-   int16_t mn = s.min2u[j]; int tj = s.back[j];
-   if(tj >= 0) for(int k = s.cut; k < j && s.idx[k] <= tj; k++) if(s.gap[k] < mn) mn = s.gap[k];
-   s.min2u[j] = mn;
-  }
-  int e_left = (E2_BUDGET / 2) + (e_b > 0 ? e_b : 0);
-  walk_fxp_post_t2(&d, &s, post, slot, sh1, &e_left, T-1, 0, 0, d.syn, 0);
-  if(e_left < 0) tier3_fxp_post_nib60(&d, &s, post, slot, sh1);
- }
- if(s.len){
-  *cost = (double)s.best / 16.0;
-  int q = 0, j = 0; for(int t = T-1; t >= 0; t--){ u[t] = (byte)(q >> (MEM-1)); int fl = j < s.len && s.ans[j] == t; j += fl; q = d.tr[t][q] ^ fl; }
- }
-}
-
-__declspec(dllexport) void go60_fxp_nib(const double* z, const tag* h, int n, int rank, int pre_quant, byte* out, double* cost, double* stats){
- init_qpt56(); init_par6_56();
- int8_t* yq_all = (int8_t*)malloc((size_t)n * 2 * T);
- for(int w = 0; w < n; w++) quant_llr_56(z + w * 2 * T, yq_all + w * 2 * T);
- LARGE_INTEGER f, b, e; QueryPerformanceFrequency(&f);
- int8_t yq_tmp[2 * T];
- for(int w = 0; w < n; w++){
-  floorSP = read_sp(); uint64_t top = floorSP; heapPeak = cnt_nodes = cnt_edges = 0;
-  QueryPerformanceCounter(&b);
-  const int8_t* yptr = pre_quant ? (yq_all + w * 2 * T) : (quant_llr_56(z + w * 2 * T, yq_tmp), yq_tmp);
-  run_fxp_sb_post_nib60(yptr, h, rank, out + w * T, cost + w);
-  QueryPerformanceCounter(&e);
-  stats[4*w+0] = (double)(e.QuadPart - b.QuadPart) * 1e6 / f.QuadPart;
-  stats[4*w+1] = (double)((top - floorSP) + heapPeak);
-  stats[4*w+2] = (double)cnt_nodes; stats[4*w+3] = (double)cnt_edges;
- }
- free(yq_all);
 }
 
 __declspec(dllexport) void go59_slvd_list(const double* z, const tag* h, int n, int max_list, byte* out, double* cost, int* pops_used, double* times){
@@ -4545,7 +4861,8 @@ __declspec(dllexport) void go59_slvd_list(const double* z, const tag* h, int n, 
   times[w] = (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
  }
 }
-#endif
+#endif // !FLAGLESS
+#endif // MEM == 6
 
 // =========================================================================
 // 4. EXPORTED DISPATCHER go56 (25 METHODS — ALL BIT-EXACT ON BINARY64!)
@@ -4606,9 +4923,10 @@ typedef struct { alignas(32) byte nu[S2_ROWS56][Q][32]; alignas(32) byte nu_root
 typedef struct { alignas(32) byte nu[S2_ROWS56][Q][64]; alignas(32) byte nu_root[64]; double delta_lo; } Quad8P60;
 
 static inline __m128i pack_nib_p60(__m256i r){
- const __m256i v239 = _mm256_set1_epi8((char)239), v255 = _mm256_set1_epi8((char)255), v0f = _mm256_set1_epi8(0x0F);
- __m256i q = _mm256_or_si256(_mm256_min_epu8(r, v239), _mm256_cmpeq_epi8(r, v255));
- __m256i nib = _mm256_and_si256(_mm256_srli_epi16(q, 4), v0f);
+ const __m256i v00ff = _mm256_set1_epi16(0x00FF), v3856 = _mm256_set1_epi16(3856);
+ __m256i ev = _mm256_mulhi_epu16(_mm256_and_si256(r, v00ff), v3856);
+ __m256i od = _mm256_mulhi_epu16(_mm256_srli_epi16(r, 8), v3856);
+ __m256i nib = _mm256_or_si256(ev, _mm256_slli_epi16(od, 8));
  return _mm_or_si128(_mm256_castsi256_si128(nib), _mm_slli_epi16(_mm256_extracti128_si256(nib, 1), 4));
 }
 static inline byte mx_dnib_p60(const byte* r, tag b){ byte a = r[b&15]&15, e = r[(b>>4)&15]>>4; return a > e ? a : e; }
@@ -4624,7 +4942,7 @@ static inline byte mx_q8_p60(const byte* r, tag b){
 static void build_dnib_p60(const DataZNM* d, DualNibP60* db, double sc, double isc, double cap){
  init_qpt56(); double cap_s = cap * sc; int deg = !(cap_s > 0.0 && isfinite(cap_s));
  double inv_ds = deg ? 0.0 : (254.0 / (cap_s * (1.0 + 1e-11))); if(!isfinite(inv_ds)) deg = 1;
- db->delta_lo = deg ? 0.0 : ((cap_s / (254.0 * (1.0 + 1e-9))) * isc);
+ db->delta_lo = deg ? 0.0 : (17.0 * (cap_s / (254.0 * (1.0 + 1e-9))) * isc);
  alignas(32) __m256i bufA[Q], bufB[Q]; __m256i *cur = bufA, *nxt = bufB;
  const __m256i v_inf = _mm256_set1_epi8((char)255);
  const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
@@ -4659,7 +4977,7 @@ static void build_dnib_p60(const DataZNM* d, DualNibP60* db, double sc, double i
 static void build_qnib_p60(const DataZNM* d, QuadNibP60* qb, double sc, double isc, double cap){
  init_qpt56(); double cap_s = cap * sc; int deg = !(cap_s > 0.0 && isfinite(cap_s));
  double inv_ds = deg ? 0.0 : (254.0 / (cap_s * (1.0 + 1e-11))); if(!isfinite(inv_ds)) deg = 1;
- qb->delta_lo = deg ? 0.0 : ((cap_s / (254.0 * (1.0 + 1e-9))) * isc);
+ qb->delta_lo = deg ? 0.0 : (17.0 * (cap_s / (254.0 * (1.0 + 1e-9))) * isc);
  alignas(32) __m256i A0[Q], B0[Q], A1[Q], B1[Q]; __m256i *c0 = A0, *n0 = B0, *c1 = A1, *n1 = B1;
  const __m256i v_inf = _mm256_set1_epi8((char)255);
  const __m256i clr0 = _mm256_setr_epi8(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1);
@@ -4820,8 +5138,8 @@ __attribute__((noinline)) static void run_##NAME(const double* z, const tag* h, 
  } free(heap); free(nodes); \
 }
 
-DEF_ASTAR_P60(dnib_p60, DualNibP60, build_dnib_p60, (db.nu_root[d.syn&15]==255 || db.nu_root[16+((d.syn>>4)&15)]==255), mx_dnib_p60, 15, 4)
-DEF_ASTAR_P60(qnib_p60, QuadNibP60, build_qnib_p60, (mx_q8_p60(db.nu_root, d.syn)==255), mx_qnib_p60, 15, 4)
+DEF_ASTAR_P60(dnib_p60, DualNibP60, build_dnib_p60, (db.nu_root[d.syn&15]==255 || db.nu_root[16+((d.syn>>4)&15)]==255), mx_dnib_p60, 15, 0)
+DEF_ASTAR_P60(qnib_p60, QuadNibP60, build_qnib_p60, (mx_q8_p60(db.nu_root, d.syn)==255), mx_qnib_p60, 15, 0)
 DEF_ASTAR_P60(q8_p60,   Quad8P60,   build_q8_p60,   (mx_q8_p60(db.nu_root, d.syn)==255), mx_q8_p60,   255, 0)
 
 __declspec(dllexport) void go60_qpt_pareto(const double* z, const tag* h, int mode, int n, int rank, byte* out, double* cost, double* stats){
