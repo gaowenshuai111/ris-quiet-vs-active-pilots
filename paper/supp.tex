@@ -9,7 +9,7 @@
 \title{Supplementary Material for CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index}
 \author{W.~S.~Gao}
 \maketitle
-\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete Rev57 standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2}, zero-FP 7-bit-LLR \texttt{int16} L1D-resident decoder, 16-method $L=256$ flagless study, paired McNemar non-inferiority tests, and 655,360-word SNR sweep with Proposition~9 exact Supercode and 4-bit Quotient Bayes--Forney certificates. Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
+\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete Rev58 standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2}, zero-FP 7-bit-LLR \texttt{int16} L1D-resident decoder (with explicit \texttt{int16} non-overflow proof), 16-method $L=256$ flagless study, zero-tail TBCC wrap-pruning benchmark (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority tests, and 655,360-word SNR sweep with Proposition~9 exact Supercode and 4-bit Quotient Bayes--Forney certificates. Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
 \begin{center}\small
 \begin{tabular}{lll}\toprule
 Main paper&Here&Supporting evidence\\\midrule
@@ -90,9 +90,11 @@ Every binary64 arm is verified for bit-exact equality of decoded words, acceptan
 
 \begin{table}[ht]\centering\caption{Correct/wrong deliveries converted to erasures by a strict second-match margin threshold.}\label{tab:mar}\input{mar}\end{table}
 
-\noindent\textbf{SNR sweep, McNemar non-inferiority, and UER certificates.} Using \texttt{run\_v57\_experiments.py} on the 64-state $L=126$ code ($R_{\rm eff}=104/252=0.4127$), we sweep true $E_b/N_0\in\{1.0,1.5,\dots,4.5\}$~dB across 655,360 paired Gaussian realizations. Table~\ref{tab:mcn} reports paired discordant counts ($n_{01}$: binary64 succeeded, 7-bit-LLR \texttt{int16} failed; $n_{10}$: vice versa), exact two-sided McNemar $p$-values, one-sided 95\% non-inferiority upper bounds on $\Delta\mathrm{FER}=\mathrm{FER}_{\rm i16}-\mathrm{FER}_{\rm f64}$, and side-by-side FER/UER counts for Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) and 4-bit Quotient ($\eta_{\pi_1}\le5.32$) certificates. Latency in Fig.~4(b) averages three randomized sweeps over the first 4096 words/SNR at rank~32.
+\noindent\textbf{7-bit-LLR \texttt{int16} non-overflow bound.} With quantized inputs $|y|\le63$, branch metrics lie in $[-126,+126]$ (width~252). Because any two reachable 64-state ($m=6$) nodes share a common ancestor 6~stages earlier, the live path-metric spread never exceeds $6\times252=1512$. Subtracting $D_t(0)$ from live states ($<20{,}000$) every 32~stages bounds every live path metric and ACS candidate within $[-5544,+5544]$ ($1512+32\times126=5544\ll20{,}000$), keeps unreachable sentinels within $\mathrm{INF16}\pm126\in[27{,}874,28{,}126]\subset(20{,}000,32{,}767)$, and bounds every losing gap by $|l-r|\le1512+252=1764$; hence signed \texttt{int16} ACS never saturates or wraps.
 
-\begin{table}[ht]\centering\caption{Paired 655,360-word SNR audit (64~states, $L=126$, rank~32): 7-bit-LLR \texttt{int16} vs.\ binary64 McNemar non-inferiority and Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) vs.\ Quotient-16 ($\eta_{\pi_1}\le5.32$) UER certificates.}\label{tab:mcn}\footnotesize\setlength{\tabcolsep}{3.8pt}
+\medskip\noindent\textbf{SNR sweep, McNemar non-inferiority, and UER certificates.} Using \texttt{run\_v57\_experiments.py} on the 64-state $L=126$ code ($R_{\rm eff}=104/252=0.4127$), we sweep true $E_b/N_0\in\{1.0,1.5,\dots,4.5\}$~dB across 655,360 paired Gaussian realizations. Table~\ref{tab:mcn} reports paired discordant counts ($n_{01}$: binary64 succeeded, 7-bit-LLR \texttt{int16} failed; $n_{10}$: vice versa), exact two-sided McNemar $p$-values, one-sided 95\% non-inferiority upper bounds on $\Delta\mathrm{FER}=\mathrm{FER}_{\rm i16}-\mathrm{FER}_{\rm f64}$ (exact Clopper--Pearson $-\ln(0.05)/N$ when $n_{01}=n_{10}=0$: $+2.29\times10^{-5}$ per 131,072-word point and $+7.62\times10^{-6}$ pooled across 393,216 words at $\ge3.5$~dB), and side-by-side FER/UER counts for Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) and 4-bit Quotient ($\eta_{\pi_1}\le5.32$) certificates. Latency in Fig.~4(b) averages three randomized sweeps over the first 4096 words/SNR at rank~32.
+
+\begin{table}[ht]\centering\caption{Paired 655,360-word SNR audit (64~states, $L=126$, rank~32): 7-bit-LLR \texttt{int16} vs.\ binary64 McNemar non-inferiority (exact Clopper--Pearson UB95 on zero-discordance cells) and Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) vs.\ Quotient-16 ($\eta_{\pi_1}\le5.32$) UER certificates.}\label{tab:mcn}\footnotesize\setlength{\tabcolsep}{3.8pt}
 \begin{tabular}{rrrrrrrrrr}\toprule
 $E_b/N_0$ & $N$ & f64 fail & i16 fail & $(n_{01},n_{10})$ & McNemar $p$ & UB95 ($\Delta$FER) & Raw UER & SC UER (FER) & Q16 UER (FER)\\\midrule
 1.0~dB & 16,384 & 2743 & 2717 & $(51,77)$ & 0.027 & $-4.51\times10^{-4}$ & 46 & 17 (3545) & 22 (3423)\\
@@ -100,7 +102,7 @@ $E_b/N_0$ & $N$ & f64 fail & i16 fail & $(n_{01},n_{10})$ & McNemar $p$ & UB95 (
 2.0~dB & 32,768 & 337 & 326 & $(9,20)$ & 0.061 & $-6.54\times10^{-5}$ & 5 & 4 (778) & 4 (644)\\
 2.5~dB & 65,536 & 78 & 78 & $(3,3)$ & 1.000 & $+6.15\times10^{-5}$ & 3 & 0 (363) & 1 (249)\\
 3.0~dB & 131,072 & 17 & 16 & $(0,1)$ & 1.000 & $+4.92\times10^{-6}$ & 2 & 1 (178) & 2 (123)\\
-$\ge3.5$~dB & 393,216 & 0 & 0 & $(0,0)$ & 1.000 & $+1.25\times10^{-5}$ & 0 & 0 (45) & 0 (21)\\\midrule
+$\ge3.5$~dB & 393,216 & 0 & 0 & $(0,0)$ & 1.000 & $+7.62\times10^{-6}$ & 0 & 0 (45) & 0 (21)\\\midrule
 Pooled & 655,360 & 4045 & 4001 & $(85,129)$ & 0.003 & $-3.04\times10^{-5}$ & 72 & 29 (6268) & 35 (5707)\\\bottomrule
 \end{tabular}
 \end{table}
@@ -111,8 +113,8 @@ Pooled & 655,360 & 4045 & 4001 & $(85,129)$ & 0.003 & $-3.04\times10^{-5}$ & 72 
 \begin{center}\footnotesize\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{ll}\toprule
 Reproduction entry&Scope\\\midrule
-\texttt{bench\_v57.c}&All 25 binary64 decoders, Thm.~2 \textsc{Dual-QPT}, 7-bit-LLR \texttt{int16} FXP, $L=256$ flagless\\
-\texttt{run\_v57\_experiments.py}&3-process 25-method + FXP, 16-method $L{=}256$, $2^{\pm830}/10^{\pm250}$ audit, SNR+McNemar+Forney\\
+\texttt{bench\_v57.c}&25 binary64 decoders, Thm.~2 \textsc{Dual-QPT}, 7-bit \texttt{int16} FXP, $L{=}256$ flagless, TBCC (\texttt{go57\_tbcc})\\
+\texttt{run\_v57\_experiments.py}&3-process 25-method+FXP, $L{=}256$, $2^{\pm830}/10^{\pm250}$ audit, SNR/McNemar/Forney, TBCC (\texttt{v57\_tbcc.npz})\\
 \texttt{gen\_tables\_and\_figs\_v57.py}&Bonferroni bootstrap, main Tables II--V, Figs. 3--4 and supplement tables\\
 \texttt{margin.ps1}, \texttt{forest.py}&Second-match and structural audits\\\bottomrule
 \end{tabular}

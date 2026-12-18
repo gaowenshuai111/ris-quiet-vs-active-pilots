@@ -3802,6 +3802,189 @@ __declspec(dllexport) void go56_fxp(const double* z, const tag* h, int n, int ra
  }
  free(yq_all);
 }
+
+// =========================================================================
+// 3B. REPRODUCIBLE ZERO-TAIL TBCC (64-STATE, L=120, K_info=104, CRC-16, 0 TAILS)
+//     2-pass 7-bit-LLR int16 AVX2 WAVA Tier-0 + 64-wrap ball-pruned wrap scan
+// =========================================================================
+#define T_TB57 120
+
+static int16_t select_rank16_len57(const int16_t* m, int len, int r){
+ int16_t a[T]; int n = 0;
+ for(int i = 0; i < len; i++) if(m[i] < INF16) a[n++] = m[i];
+ for(int i = 0; i < r && i < n; i++){ int k = i; for(int j = i+1; j < n; j++) if(a[j] < a[k]) k = j; int16_t tmp = a[i]; a[i] = a[k]; a[k] = tmp; }
+ return a[r-1];
+}
+
+static void fwd_wrap_tb57(const int8_t* yq, const tag* h, int s0, DataFXP56* d, byte* u){
+ init_par6_56();
+ alignas(32) int16_t A[2][Q]; alignas(32) tag S2[2][Q];
+ int16_t *cur = A[0], *nxt = A[1]; tag *scur = S2[0], *snxt = S2[1];
+ for(int q = 0; q < Q; q++){ cur[q] = INF16; scur[q] = 0; }
+ cur[s0] = 0;
+ alignas(32) int16_t bm_vec[Q/2];
+ const __m256i vinf = _mm256_set1_epi16(INF16);
+ for(int t = 0; t < T_TB57; t++){
+  int16_t y0 = yq[2*t], y1 = yq[2*t+1];
+  int16_t bm[4] = {(int16_t)(-y0-y1), (int16_t)(y0-y1), (int16_t)(-y0+y1), (int16_t)(y0+y1)};
+  for(int j = 0; j < Q/2; j++) bm_vec[j] = bm[PAR6_56[j]];
+  __m256i vht = _mm256_set1_epi16((short)h[t]);
+  for(int j = 0; j < Q/2; j += 16){
+   __m256i p0 = _mm256_loadu_si256((const __m256i*)(cur + 2*j));
+   __m256i p1 = _mm256_loadu_si256((const __m256i*)(cur + 2*j + 16));
+   __m256i ve = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(_mm256_slli_epi32(p0,16),16), _mm256_srai_epi32(_mm256_slli_epi32(p1,16),16)), 0xD8);
+   __m256i vo = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(p0,16), _mm256_srai_epi32(p1,16)), 0xD8);
+   __m256i vw = _mm256_loadu_si256((const __m256i*)(bm_vec + j));
+   __m256i s0v = _mm256_loadu_si256((const __m256i*)(scur + 2*j));
+   __m256i s1v = _mm256_loadu_si256((const __m256i*)(scur + 2*j + 16));
+   __m256i vse = _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_and_si256(s0v,_mm256_set1_epi32(0xFFFF)), _mm256_and_si256(s1v,_mm256_set1_epi32(0xFFFF))), 0xD8);
+   __m256i vso = _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_srli_epi32(s0v,16), _mm256_srli_epi32(s1v,16)), 0xD8);
+   __m256i vdiff = _mm256_xor_si256(vse, vso);
+   _mm256_storeu_si256((__m256i*)(d->dt[t] + j), vdiff);
+   __m256i bidx = _mm256_setr_epi16(2*j,2*j+2,2*j+4,2*j+6,2*j+8,2*j+10,2*j+12,2*j+14,2*j+16,2*j+18,2*j+20,2*j+22,2*j+24,2*j+26,2*j+28,2*j+30);
+   __m256i l0 = _mm256_adds_epi16(ve, vw), r0 = _mm256_subs_epi16(vo, vw);
+   __m256i m0 = _mm256_cmpgt_epi16(l0, r0);
+   _mm256_storeu_si256((__m256i*)(nxt + j), _mm256_min_epi16(l0, r0));
+   _mm256_storeu_si256((__m256i*)(d->g[t] + j), (t < MEM) ? vinf : _mm256_abs_epi16(_mm256_subs_epi16(l0, r0)));
+   __m256i tr0 = _mm256_sub_epi16(bidx, m0);
+   _mm_storeu_si128((__m128i*)(d->tr[t] + j), _mm_packus_epi16(_mm256_castsi256_si128(tr0), _mm256_extracti128_si256(tr0, 1)));
+   _mm256_storeu_si256((__m256i*)(snxt + j), _mm256_xor_si256(vse, _mm256_and_si256(m0, vdiff)));
+   __m256i l1 = _mm256_subs_epi16(ve, vw), r1 = _mm256_adds_epi16(vo, vw);
+   __m256i m1 = _mm256_cmpgt_epi16(l1, r1);
+   _mm256_storeu_si256((__m256i*)(nxt + j + Q/2), _mm256_min_epi16(l1, r1));
+   _mm256_storeu_si256((__m256i*)(d->g[t] + j + Q/2), (t < MEM) ? vinf : _mm256_abs_epi16(_mm256_subs_epi16(l1, r1)));
+   __m256i tr1 = _mm256_sub_epi16(bidx, m1);
+   _mm_storeu_si128((__m128i*)(d->tr[t] + j + Q/2), _mm_packus_epi16(_mm256_castsi256_si128(tr1), _mm256_extracti128_si256(tr1, 1)));
+   _mm256_storeu_si256((__m256i*)(snxt + j + Q/2), _mm256_xor_si256(_mm256_xor_si256(vse, _mm256_and_si256(m1, vdiff)), vht));
+  }
+  if((t & 31) == 31){
+   int16_t mn = nxt[0]; for(int q = 1; q < Q; q++) if(nxt[q] < mn) mn = nxt[q];
+   __m256i v0 = _mm256_set1_epi16(mn);
+   for(int q = 0; q < Q; q += 16){
+    __m256i v = _mm256_loadu_si256((const __m256i*)(nxt + q));
+    __m256i ok = _mm256_cmpgt_epi16(_mm256_set1_epi16(20000), v);
+    _mm256_storeu_si256((__m256i*)(nxt + q), _mm256_blendv_epi8(v, _mm256_sub_epi16(v, v0), ok));
+   }
+  }
+  int16_t* tm = cur; cur = nxt; nxt = tm; tag* ts = scur; scur = snxt; snxt = ts;
+ }
+ d->syn = scur[s0] ^ h[T_TB57];
+ int q = s0;
+ for(int t = T_TB57 - 1; t >= 0; t--){ u[t] = (byte)(q >> (MEM - 1)); d->wp[t] = (byte)q; d->m[t] = d->g[t][q]; q = d->tr[t][q]; }
+}
+
+static int wava_tier0_tb57(const int8_t* yq, const tag* h, byte* u){
+ init_par6_56();
+ alignas(32) int16_t A[2][Q]; int16_t *cur = A[0], *nxt = A[1];
+ byte tr[T_TB57][Q];
+ for(int q = 0; q < Q; q++) cur[q] = 0;
+ alignas(32) int16_t bm_vec[Q/2];
+ for(int pass = 0; pass < 2; pass++){
+  for(int t = 0; t < T_TB57; t++){
+   int16_t y0 = yq[2*t], y1 = yq[2*t+1];
+   int16_t bm[4] = {(int16_t)(-y0-y1), (int16_t)(y0-y1), (int16_t)(-y0+y1), (int16_t)(y0+y1)};
+   for(int j = 0; j < Q/2; j++) bm_vec[j] = bm[PAR6_56[j]];
+   for(int j = 0; j < Q/2; j += 16){
+    __m256i p0 = _mm256_loadu_si256((const __m256i*)(cur + 2*j));
+    __m256i p1 = _mm256_loadu_si256((const __m256i*)(cur + 2*j + 16));
+    __m256i ve = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(_mm256_slli_epi32(p0,16),16), _mm256_srai_epi32(_mm256_slli_epi32(p1,16),16)), 0xD8);
+    __m256i vo = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(p0,16), _mm256_srai_epi32(p1,16)), 0xD8);
+    __m256i vw = _mm256_loadu_si256((const __m256i*)(bm_vec + j));
+    __m256i bidx = _mm256_setr_epi16(2*j,2*j+2,2*j+4,2*j+6,2*j+8,2*j+10,2*j+12,2*j+14,2*j+16,2*j+18,2*j+20,2*j+22,2*j+24,2*j+26,2*j+28,2*j+30);
+    __m256i l0 = _mm256_adds_epi16(ve, vw), r0 = _mm256_subs_epi16(vo, vw);
+    __m256i m0 = _mm256_cmpgt_epi16(l0, r0);
+    _mm256_storeu_si256((__m256i*)(nxt + j), _mm256_min_epi16(l0, r0));
+    __m256i tr0 = _mm256_sub_epi16(bidx, m0);
+    _mm_storeu_si128((__m128i*)(tr[t] + j), _mm_packus_epi16(_mm256_castsi256_si128(tr0), _mm256_extracti128_si256(tr0, 1)));
+    __m256i l1 = _mm256_subs_epi16(ve, vw), r1 = _mm256_adds_epi16(vo, vw);
+    __m256i m1 = _mm256_cmpgt_epi16(l1, r1);
+    _mm256_storeu_si256((__m256i*)(nxt + j + Q/2), _mm256_min_epi16(l1, r1));
+    __m256i tr1 = _mm256_sub_epi16(bidx, m1);
+    _mm_storeu_si128((__m128i*)(tr[t] + j + Q/2), _mm_packus_epi16(_mm256_castsi256_si128(tr1), _mm256_extracti128_si256(tr1, 1)));
+   }
+   if((t & 31) == 31){
+    __m256i v0 = _mm256_set1_epi16(nxt[0]);
+    for(int q = 0; q < Q; q += 16) _mm256_storeu_si256((__m256i*)(nxt + q), _mm256_sub_epi16(_mm256_loadu_si256((const __m256i*)(nxt + q)), v0));
+   }
+   int16_t* tm = cur; cur = nxt; nxt = tm;
+  }
+ }
+ int bestq = 0; for(int q = 1; q < Q; q++) if(cur[q] < cur[bestq]) bestq = q;
+ int q = bestq; tag syn = h[T_TB57];
+ for(int t = T_TB57 - 1; t >= 0; t--){ byte b = (byte)(q >> (MEM - 1)); u[t] = b; if(b) syn ^= h[t]; q = tr[t][q]; }
+ return (q == bestq && syn == 0);
+}
+
+static void scan_all_wraps_tb57(const int8_t* yq, int* cost_s){
+ init_par6_56();
+ alignas(32) int16_t bm_all[T_TB57][Q/2];
+ for(int t = 0; t < T_TB57; t++){
+  int16_t y0 = yq[2*t], y1 = yq[2*t+1];
+  int16_t bm[4] = {(int16_t)(-y0-y1), (int16_t)(y0-y1), (int16_t)(-y0+y1), (int16_t)(y0+y1)};
+  for(int j = 0; j < Q/2; j++) bm_all[t][j] = bm[PAR6_56[j]];
+ }
+ for(int s0 = 0; s0 < Q; s0++){
+  alignas(32) int16_t A[2][Q]; int16_t *cur = A[0], *nxt = A[1];
+  for(int q = 0; q < Q; q++) cur[q] = INF16;
+  cur[s0] = 0; int offset = 0;
+  for(int t = 0; t < T_TB57; t++){
+   for(int j = 0; j < Q/2; j += 16){
+    __m256i p0 = _mm256_loadu_si256((const __m256i*)(cur + 2*j));
+    __m256i p1 = _mm256_loadu_si256((const __m256i*)(cur + 2*j + 16));
+    __m256i ve = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(_mm256_slli_epi32(p0,16),16), _mm256_srai_epi32(_mm256_slli_epi32(p1,16),16)), 0xD8);
+    __m256i vo = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_srai_epi32(p0,16), _mm256_srai_epi32(p1,16)), 0xD8);
+    __m256i vw = _mm256_loadu_si256((const __m256i*)(bm_all[t] + j));
+    _mm256_storeu_si256((__m256i*)(nxt + j), _mm256_min_epi16(_mm256_adds_epi16(ve, vw), _mm256_subs_epi16(vo, vw)));
+    _mm256_storeu_si256((__m256i*)(nxt + j + Q/2), _mm256_min_epi16(_mm256_subs_epi16(ve, vw), _mm256_adds_epi16(vo, vw)));
+   }
+   if((t & 31) == 31){
+    int16_t mn = nxt[0]; for(int q = 1; q < Q; q++) if(nxt[q] < mn) mn = nxt[q];
+    offset += mn;
+    __m256i v0 = _mm256_set1_epi16(mn);
+    for(int q = 0; q < Q; q += 16){
+     __m256i v = _mm256_loadu_si256((const __m256i*)(nxt + q));
+     __m256i ok = _mm256_cmpgt_epi16(_mm256_set1_epi16(20000), v);
+     _mm256_storeu_si256((__m256i*)(nxt + q), _mm256_blendv_epi8(v, _mm256_sub_epi16(v, v0), ok));
+    }
+   }
+   int16_t* tm = cur; cur = nxt; nxt = tm;
+  }
+  cost_s[s0] = offset + cur[s0];
+ }
+}
+
+__declspec(dllexport) void go57_tbcc(const double* z, const tag* h, int n, int rank, double* out_stats){
+ init_par6_56();
+ int8_t yq[2 * T_TB57]; byte u[T_TB57];
+ LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f);
+ int wava_pass = 0, tot_surv = 0, failed = 0;
+ double t_wava = 0.0, t_scan = 0.0;
+ for(int w = 0; w < n; w++){
+  const double* zw = z + w * 2 * T_TB57;
+  for(int i = 0; i < 2 * T_TB57; i++){ int v = (int)lrint(zw[i] * 16.0); if(v > 63) v = 63; else if(v < -63) v = -63; yq[i] = (int8_t)v; }
+  QueryPerformanceCounter(&a);
+  int ok = wava_tier0_tb57(yq, h, u);
+  QueryPerformanceCounter(&b);
+  t_wava += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+  if(ok){ wava_pass++; continue; }
+  failed++;
+  int cs[Q];
+  QueryPerformanceCounter(&a);
+  scan_all_wraps_tb57(yq, cs);
+  QueryPerformanceCounter(&b);
+  t_scan += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+  int bests = 0; for(int q = 1; q < Q; q++) if(cs[q] < cs[bests]) bests = q;
+  DataFXP56 d; fwd_wrap_tb57(yq, h, bests, &d, u);
+  int16_t cap = select_rank16_len57(d.m, T_TB57, rank);
+  int surv = 0;
+  for(int q = 0; q < Q; q++) if(cs[q] - cs[bests] <= cap) surv++;
+  tot_surv += surv;
+ }
+ out_stats[0] = t_wava / n;
+ out_stats[1] = failed ? (t_scan / failed) : 0.0;
+ out_stats[2] = failed ? ((double)tot_surv / failed) : 0.0;
+ out_stats[3] = (double)wava_pass / n;
+}
 #endif
 
 // =========================================================================

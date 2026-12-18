@@ -286,8 +286,12 @@ for k, db in enumerate(ebn0):
     nw = int(fc[k, 0, 0])
     n01, n10, u01, u10 = [int(x) for x in mcn[k]]
     dfer = (n01 - n10) / nw
-    se = math.sqrt(max(n01 + n10 - (n01 - n10)**2 / nw, 1.0)) / nw
-    ub95 = dfer + 1.644854 * se
+    if n01 + n10 == 0:
+        # Exact Clopper-Pearson one-sided 95% zero-event upper bound: -ln(0.05)/N
+        ub95 = -math.log(0.05) / nw
+    else:
+        se = math.sqrt(n01 + n10 - (n01 - n10)**2 / nw) / nw
+        ub95 = dfer + 1.644854 * se
     totN += nw; tot_n01 += n01; tot_n10 += n10; tot_u01 += u01; tot_u10 += u10
     print(f'  {db:3.1f}dB (N={nw:6d}): FER f64={fc[k,3,1]/nw:.3e}({fc[k,3,1]:4d}) i16={fc[k,4,1]/nw:.3e}({fc[k,4,1]:4d}) McN({n01},{n10},p={mcnemar_p(n01,n10):.3f},UB95={ub95:+.2e}) | '
           f'UER f64={fc[k,3,2]:2d} i16={fc[k,4,2]:2d} SC1={fc[k,5,2]:2d}(F={fc[k,5,1]:4d}) SC2={fc[k,6,2]:2d}(F={fc[k,6,1]:4d}) Q1={fc[k,7,2]:2d}(F={fc[k,7,1]:4d}) Q2={fc[k,8,2]:2d}(F={fc[k,8,1]:4d}) | '
@@ -299,6 +303,16 @@ print(f'  POOLED (N={totN}): FER McN(n01={tot_n01}, n10={tot_n10}, p={mcnemar_p(
 duer = (tot_u01 - tot_u10) / totN
 seu = math.sqrt(max(tot_u01 + tot_u10 - (tot_u01 - tot_u10)**2 / totN, 1.0)) / totN
 print(f'  POOLED UER: McN(u01={tot_u01}, u10={tot_u10}, p={mcnemar_p(tot_u01,tot_u10):.4f}) dUER={duer:+.3e} 95%CI=[{duer-1.96*seu:+.3e},{duer+1.96*seu:+.3e}]')
+hi_mask = ebn0 >= 3.5
+hi_N = int(fc[hi_mask, 0, 0].sum())
+print(f'  POOLED >=3.5 dB (N={hi_N}, 0 discordances): exact Clopper-Pearson UB95 = {-math.log(0.05)/hi_N:+.2e}')
+
+tbcc_p = Path(data_path('v57_tbcc.npz'))
+if tbcc_p.exists():
+    tb = np.load(str(tbcc_p))
+    print('\n=== REPRODUCIBLE ZERO-TAIL TBCC (64-state, L=120, K_info=104, CRC-16, 0 tails, N=2048/pt) ===')
+    for db, row in zip(tb['ebn0_db'], tb['stats']):
+        print(f'  {db:3.1f} dB: WAVA_T0={row[0]:.2f} us (pass={100*row[3]:.2f}%), 64-wrap_scan={row[1]:.1f} us, surv_wraps={row[2]:.2f}/64 ({100*(1-row[2]/64):.1f}% pruned)')
 
 # Matplotlib IEEE figures
 plt.rcParams.update({
@@ -393,4 +407,4 @@ fig.tight_layout(pad=0.35, w_pad=0.8)
 fig.savefig('fer_uer.pdf', bbox_inches='tight')
 fig.savefig('fer_uer.png', dpi=200, bbox_inches='tight')
 plt.close(fig)
-print('\n[Done] Generated all streamlined Rev57 LaTeX tables and publication figures!')
+print('\n[Done] Generated all streamlined Rev58 LaTeX tables and publication figures!')

@@ -366,6 +366,43 @@ def run_snr_sweep():
                         lat_p99=lat_p99, crc_fail_rate=crc_fail_rate)
     print(f'[SNR Sweep] Completed in {time.time() - t0:.1f}s', flush=True)
 
+def run_tbcc():
+    assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
+    tb = c.CDLL('./w57_6.dll').go57_tbcc
+    tb.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_void_p]
+    tb.restype = None
+    # 64-state rate-1/2 zero-tail TBCC: L=120, K_info=104, CRC-16, 0 tail bits (R_eff = 104/240 = 0.4333)
+    L_tb = 120; R_tb = 104.0 / 240.0
+    a0 = crc(np.zeros((1, 104), dtype=np.int64), 16)[0]
+    H_tb = np.r_[crc(np.eye(104, dtype=np.int64), 16) ^ a0, 1 << np.arange(15, -1, -1), a0].astype(np.uint16)
+    ebn0_tb = np.array([1.5, 2.0, 2.5, 3.0, 4.0])
+    stats_tb = np.zeros((len(ebn0_tb), 4))
+    for si, eb in enumerate(ebn0_tb):
+        sig = np.sqrt(1.0 / (2.0 * R_tb * (10.0 ** (eb / 10.0))))
+        g = np.random.default_rng(88000 + si * 100)
+        n = 2048
+        x = g.integers(2, size=(n, 104), dtype=np.int64)
+        cv = crc(x, 16)
+        u = np.c_[x, (cv[:, None] >> np.arange(15, -1, -1)) & 1].astype(np.int64)
+        # Tail-biting initial state = last 6 bits of u (bits 114..119)
+        v = np.zeros(n, dtype=np.int64)
+        for k in range(6):
+            v = (v >> 1) + (u[:, L_tb - 6 + k] << 6)
+        z = []
+        for b in u.T:
+            v = (v >> 1) + (b << 6)
+            for pol in (0o133, 0o171):
+                z.append(1 - 2 * (np.bitwise_count(v & pol).astype(np.int64) & 1))
+        y = np.ascontiguousarray(np.array(z, dtype=np.float64).T + sig * g.standard_normal((n, 2 * L_tb)))
+        st = np.zeros(4, dtype=np.float64)
+        tb(y.ctypes.data, H_tb.ctypes.data, n, 32, st.ctypes.data) # warmup
+        tb(y.ctypes.data, H_tb.ctypes.data, n, 32, st.ctypes.data)
+        stats_tb[si] = st
+        pruned_pct = 100.0 * (1.0 - st[2] / 64.0) if st[2] > 0 else 100.0
+        print(f'  TBCC Eb/N0={eb:.1f} dB (N={n}): WAVA_T0={st[0]:.2f}us, WAVA_pass={100*st[3]:.2f}%, 64-wrap_scan={st[1]:.1f}us, surv_wraps={st[2]:.1f}/64 ({pruned_pct:.1f}% pruned)', flush=True)
+    np.savez_compressed('v57_tbcc.npz', ebn0_db=ebn0_tb, R_eff=R_tb, stats=stats_tb)
+    print('[TBCC] Saved v57_tbcc.npz!', flush=True)
+
 if __name__ == '__main__':
     cmd = sys.argv[1]
     if cmd == 'all':
@@ -374,9 +411,12 @@ if __name__ == '__main__':
         for rep in (1, 2, 3):
             subprocess.check_call([sys.executable, __file__, 'l256', str(rep)])
         subprocess.check_call([sys.executable, __file__, 'snr'])
+        subprocess.check_call([sys.executable, __file__, 'tbcc'])
     elif cmd == 'main':
         run_rep_main(int(sys.argv[2]))
     elif cmd == 'l256':
         run_rep_256(int(sys.argv[2]))
     elif cmd == 'snr':
         run_snr_sweep()
+    elif cmd == 'tbcc':
+        run_tbcc()

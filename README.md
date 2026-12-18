@@ -1,6 +1,6 @@
 # CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index
 
-**Current Submission Package: Manuscript Rev57 / Technical Supplement Rev45**
+**Current Submission Package: Manuscript Rev58 / Technical Supplement Rev46**
 
 This repository contains the complete, self-contained C source, multi-process experimental scripts, raw measurement archives, and LaTeX manuscript files reproducing every table, figure, statistical test, and exactness audit in the paper.
 
@@ -12,12 +12,12 @@ This repository contains the complete, self-contained C source, multi-process ex
 
 | Path | Description |
 | --- | --- |
-| `bench_v57.c` | Standalone C implementation of all 25 exact `binary64` decoders (including Theorem 2 `Dual-QPT-16×2` with stride-2 odd-stage lookahead, zero-net-memory `E5M3` floor, 1021-byte postorder index, flagless $L \le 256$ block reordering, competitive $4L$ Tier-2 budgeting, and heap-free QPT-ordered root seeds) plus the zero-FP 7-bit-LLR `int16` L1D-resident decoder (`40.4 KiB` forward trellis). |
-| `run_v57_experiments.py` | Full 3-OS-process randomized timing harness (`L ∈ {122, 123, 126}` × ranks 16/32 + flagless `L=256` rank 32 + 7-bit-LLR `int16`), exact $2^{\pm 830} / 10^{\pm 250}$ homogeneity audit, $2^{-10}$ rounding audit, and 655,360-word SNR sweep with paired McNemar non-inferiority and Proposition 9 Supercode / 4-bit Quotient Bayes–Forney UER certificates. |
-| `gen_tables_and_figs_v57.py` | Rebuilds all main tables (Tables II–V), Supplement tables (Tables S2–S3), 4000-replicate simultaneous 95% Bonferroni CIs, paired McNemar non-inferiority statistics (Table S5), and Figs. 3–4 directly from `data/v57_*.npz`. |
+| `bench_v57.c` | Standalone C implementation of all 25 exact `binary64` decoders (including Theorem 2 `Dual-QPT-16×2` with stride-2 odd-stage lookahead, zero-net-memory `E5M3` floor, 1021-byte postorder index, flagless $L \le 256$ block reordering, competitive $4L$ Tier-2 budgeting, and heap-free QPT-ordered root seeds), the zero-FP 7-bit-LLR `int16` L1D-resident decoder (`40.4 KiB` forward trellis), and reproducible zero-tail TBCC wrap pruning (`go57_tbcc`, 64-state $L=120, K_{\rm info}=104$, CRC-16, 0 tails). |
+| `run_v57_experiments.py` | Full 3-OS-process randomized timing harness (`L ∈ {122, 123, 126}` × ranks 16/32 + flagless `L=256` rank 32 + 7-bit-LLR `int16`), exact $2^{\pm 830} / 10^{\pm 250}$ homogeneity audit, $2^{-10}$ rounding audit, 655,360-word SNR sweep with paired McNemar non-inferiority and Proposition 9 Supercode / 4-bit Quotient Bayes–Forney UER certificates, and zero-tail TBCC benchmark (`tbcc`). |
+| `gen_tables_and_figs_v57.py` | Rebuilds all main tables (Tables II–V), Supplement tables (Tables S2–S3), 4000-replicate simultaneous 95% Bonferroni CIs, paired McNemar + exact Clopper–Pearson non-inferiority statistics (Table S5), TBCC summary, and Figs. 3–4 directly from `data/v57_*.npz`. |
 | `margin.ps1`, `forest.py` | Second-match margin audit (Table S4) and 10,000-forest flagless postorder structural verification (Supplement S.III). |
-| `data/` | Complete raw 3-process `.npz` archives (`v57_m{2,3,6}_r{16,32}_rep{1..3}.npz`, `v57_fxp_r{16,32}_rep{1..3}.npz`, `v57_L256_rep{1..3}.npz`, `v57_snr_sweep.npz`). |
-| `paper/` | Compiled PDFs (`Paired_Deviations_Manuscript_57.pdf`, `Paired_Deviations_Technical_Supplement_45.pdf`) and full LaTeX build sources (`main.tex`, `methods.tex`, `supp.tex`, `refs.tex`, generated `.tex` tables, and PDF figures). |
+| `data/` | Complete raw 3-process `.npz` archives (`v57_m{2,3,6}_r{16,32}_rep{1..3}.npz`, `v57_fxp_r{16,32}_rep{1..3}.npz`, `v57_L256_rep{1..3}.npz`, `v57_snr_sweep.npz`, `v57_tbcc.npz`). |
+| `paper/` | Compiled PDFs (`Paired_Deviations_Manuscript_58.pdf`, `Paired_Deviations_Technical_Supplement_46.pdf`) and full LaTeX build sources (`main.tex`, `methods.tex`, `supp.tex`, `refs.tex`, generated `.tex` tables, and PDF figures). |
 | `SHA256SUMS.txt` | SHA-256 checksums for every file in the repository. |
 
 ---
@@ -51,6 +51,7 @@ done
 
 ```bash
 python run_v57_experiments.py all
+python run_v57_experiments.py tbcc
 python gen_tables_and_figs_v57.py
 ```
 
@@ -64,9 +65,10 @@ tectonic supp.tex
 
 ---
 
-## Headline Verified Results (Rev57)
+## Headline Verified Results (Rev58)
 
 - **Best-first (`A*-FP-QPT`, Theorem 2):** Cuts 64-state rank-32 eager A* word-median p99 by **10.5×** (`417.1 → 39.7 µs`), max by **19.5×** (`1311.2 → 67.3 µs`), and edge tests by **87×** (`390,404 → 4,472`) in less peak memory (`203.0` vs. `249.8 KiB`).
 - **Heap-free 1-KiB postorder (`SB-Post-255-QPT`, 1021 B):** Achieves the lowest max edge count of any heap-free QPT decoder (`4,636` at `L=126`, `11,777` at flagless `L=256`—29% below `A*-FP-QPT`), reaches `98.4 µs` WM-p99 at flagless `L=256` (**9.4×** below A*), strictly beats `SB-Jump-QPT` at 4 states (`Bonf [1.3, 12.7] µs`), and beats every non-QPT control across all four codes with strictly positive simultaneous 95% Bonferroni CIs.
-- **Zero-FP 7-bit-LLR `int16` L1D-resident decoder (`FXP-SB-Post-QPT`, 40.4 KiB trellis):** Fastest WM-p99 of all heap-free 64-state decoders (`48.8 µs`, `150.7 KiB` peak, `2.8–3.2 µs` mean at $E_b/N_0 \ge 4.0\text{ dB}$), with paired McNemar non-inferiority verified across 655,360 words ($\Delta\mathrm{FER} = -6.71\times10^{-5}$, 95% CI $[-1.11\times10^{-4}, -2.34\times10^{-5}]$, one-sided 95% UB $-3.04\times10^{-5} < 0$).
+- **Zero-FP 7-bit-LLR `int16` L1D-resident decoder (`FXP-SB-Post-QPT`, 40.4 KiB trellis):** Fastest WM-p99 of all heap-free 64-state decoders (`48.8 µs`, `150.7 KiB` peak, faster than `SB-Post-255-QPT` on 82.0% of words, `2.81–3.17 µs` mean at $E_b/N_0 \ge 4.0\text{ dB}$) with proved non-overflow (`[-5544, +5544] << INF16=28000`) and paired McNemar non-inferiority verified across 655,360 words ($\Delta\mathrm{FER} = -6.71\times10^{-5}$, 95% CI $[-1.11\times10^{-4}, -2.34\times10^{-5}]$, one-sided 95% UB $-3.04\times10^{-5} < 0$; exact Clopper–Pearson UB95 $+7.62\times10^{-6}$ over 393,216 zero-error words at $\ge 3.5\text{ dB}$).
 - **Exact Supercode & 4-bit Quotient Bayes–Forney UER certificates (Proposition 9):** Cuts low-SNR UER by **2.7×–5.8×** (`46 → 17 / 8` at 1.0 dB; `16 → 7 / 4` at 1.5 dB; `3 → 0` at 2.5 dB) with zero unproved uniform-syndrome assumptions; 4-bit quotient certification strictly improves the FER–UER Pareto frontier (112–149 fewer false erasures at matched/lower UER at 1.5 dB).
+- **Zero-tail TBCC wrap pruning (`go57_tbcc`, `data/v57_tbcc.npz`):** On 64-state $L=120, K_{\rm info}=104$ (CRC-16, 0 tails), 2-pass 7-bit-LLR `int16` AVX2 WAVA gives a `4.85–5.14 µs` Tier-0 exit (93.9% pass at 4.0 dB), and on CRC failures a 64-wrap scan (`49.3–53.1 µs`) prunes `67.7%–71.6%` of wraps (leaving `18.2–20.7/64` wraps across $E_b/N_0 \in [1.5, 4.0]\text{ dB}$, $N=2048$/point).
