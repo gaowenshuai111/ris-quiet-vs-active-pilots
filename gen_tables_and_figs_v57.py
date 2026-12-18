@@ -582,7 +582,7 @@ if v63_p.exists():
         else:
             out_sp.append(f'{lbl} & {l1} & {l2}\\\\')
     out_sp.append(r'\bottomrule\end{tabular}')
-    (OUT_DIR / 'sparse.tex').write_text('\n'.join(out_sp) + '\n', encoding='utf-8')
+    (OUT_DIR / 'sparse.tex').write_bytes(('\n'.join(out_sp) + '\n').encode('utf-8'))
 
     # Same-depth 8192-word SLVD-256 summary + paired CIs
     print('\n=== V63 SAME-DEPTH 8192-WORD EXTERNAL SLVD-256 & ISO-UER ===')
