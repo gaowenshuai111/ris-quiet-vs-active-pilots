@@ -68,8 +68,9 @@ FXP = {}
 for r in (16, 32):
     fs = [np.load(data_path(f'v57_fxp_r{r}_rep{i}.npz')) for i in (1, 2, 3)]
     ft = np.stack([v['times'] for v in fs])
-    fwm = np.median(ft.reshape(12, 2, 2048), axis=0)
-    fp = ft.transpose(2, 0, 1, 3).reshape(2, -1)
+    n_f = ft.shape[2]
+    fwm = np.median(ft.reshape(12, n_f, 2048), axis=0)
+    fp = ft.transpose(2, 0, 1, 3).reshape(n_f, -1)
     fm = fs[0]['meas']
     fa = fs[0]
     fg = (fa['out'] == fa['u']).all(1) & np.isfinite(fa['cost'])
@@ -119,6 +120,15 @@ cap_rows.append([
     f'{int(fm32["meas"][0,:,1].max()):,}',
     f'{int(fm32["meas"][0,:,2].max()):,}',
 ])
+if fm32['wm'].shape[0] >= 3:
+    cap_rows.append([
+        r'\textbf{FXP-SB-Post-Nib} (4b)', '1021',
+        f'{fm32["meas"][2,:,0].max()/1024.0:.1f}',
+        f'{np.percentile(fm32["wm"][2], 99):.1f}',
+        f'{fm32["wm"][2].max():.1f}',
+        f'{int(fm32["meas"][2,:,1].max()):,}',
+        f'{int(fm32["meas"][2,:,2].max()):,}',
+    ])
 tab('capacity', 'lrrrrrr',
     r'Method & Idx & KiB & WM-p99 & Max & Nodes & Edges',
     cap_rows)
@@ -151,6 +161,17 @@ abl_rows.append([
     f'{int(fm32["meas"][0,:,1].max()):,}',
     f'{int(fm32["meas"][0,:,2].max()):,}',
 ])
+if fm32['wm'].shape[0] >= 3:
+    abl_rows.append([
+        r'\textbf{FXP-SB-Post-Nib} (7-bit \texttt{int16} + 4b Nibble-QPT)',
+        f'{np.median(fm32["pooled"][2]):.1f}',
+        f'{np.percentile(fm32["pooled"][2], 99):.1f}',
+        f'{np.percentile(fm32["wm"][2], 99):.1f}',
+        f'{fm32["wm"][2].max():.1f}',
+        f'{fm32["meas"][2,:,0].max()/1024.0:.1f}',
+        f'{int(fm32["meas"][2,:,1].max()):,}',
+        f'{int(fm32["meas"][2,:,2].max()):,}',
+    ])
 tab('ablation', 'lrrrrrrr',
     r'Configuration (64 states, $L{=}126$, $r{=}32$) & Med. & p99 & WM-p99 & Max & KiB & Nodes & Edges',
     abl_rows)
@@ -217,6 +238,8 @@ for i in range(len(LABELS)):
     print(f'  {RAW_LABELS[i]:16s}: med={st[0]:5.1f} p99={st[1]:5.1f} wm_p99={st[6]:6.2f} wm_max={st[7]:6.1f} KiB={st[3]:5.1f} Nodes={int(st[4]):6d} Edges={int(st[5]):7d}')
 print(f'  {"FXP-SB-Post(i8)":16s}: med={np.median(fm32["pooled"][0]):5.1f} p99={np.percentile(fm32["pooled"][0],99):5.1f} wm_p99={np.percentile(fm32["wm"][0],99):6.2f} wm_max={fm32["wm"][0].max():6.1f} KiB={fm32["meas"][0,:,0].max()/1024:5.1f} Nodes={int(fm32["meas"][0,:,1].max()):6d} Edges={int(fm32["meas"][0,:,2].max()):7d}')
 print(f'  {"FXP-SB-Post(f64)":16s}: med={np.median(fm32["pooled"][1]):5.1f} p99={np.percentile(fm32["pooled"][1],99):5.1f} wm_p99={np.percentile(fm32["wm"][1],99):6.2f} wm_max={fm32["wm"][1].max():6.1f} KiB={fm32["meas"][1,:,0].max()/1024:5.1f} Nodes={int(fm32["meas"][1,:,1].max()):6d} Edges={int(fm32["meas"][1,:,2].max()):7d}')
+if fm32['wm'].shape[0] >= 3:
+    print(f'  {"FXP-SB-Post-Nib":16s}: med={np.median(fm32["pooled"][2]):5.1f} p99={np.percentile(fm32["pooled"][2],99):5.1f} wm_p99={np.percentile(fm32["wm"][2],99):6.2f} wm_max={fm32["wm"][2].max():6.1f} KiB={fm32["meas"][2,:,0].max()/1024:5.1f} Nodes={int(fm32["meas"][2,:,1].max()):6d} Edges={int(fm32["meas"][2,:,2].max()):7d}')
 print(f'  FXP r=32 deliveries: Correct={FXP[32]["g"]} Wrong={FXP[32]["w"]} Erasure={2048-FXP[32]["g"]-FXP[32]["w"]}')
 
 wm64 = D[(6, 32)]['wm']
@@ -381,7 +404,7 @@ if OUT_DIR == Path('.'):
 plt.close(fig)
 
 # Figure 4: Two-Panel SNR Sweep (FER/UER incl. 7-bit i16 + Supercode & Quotient-16 Bayes-Forney, & Latency!)
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.05, 2.55))
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.05, 2.40))
 
 def plot_nz(ax, x, cnts, N, *args, **kwargs):
     m = cnts > 0
@@ -429,4 +452,16 @@ fig.savefig(OUT_DIR / 'fer_uer.pdf', bbox_inches='tight')
 if OUT_DIR == Path('.'):
     fig.savefig('fer_uer.png', dpi=200, bbox_inches='tight')
 plt.close(fig)
-print(f'\n[Done] Generated all streamlined Rev59 LaTeX tables and publication figures in {OUT_DIR}!')
+v60_p = Path(data_path('v60_innovations.npz'))
+if v60_p.exists():
+    v60 = np.load(str(v60_p))
+    ux, ua = v60['us_exact'], v60['us_avx2']
+    print(f'\n=== V60 JENSEN-AVX2 PROP.9 ({int(v60["n_fb_checked"])} fallbacks, 0 violations) & QPT PARETO ===')
+    print(f'  Exact C vs Jensen-AVX2: SC={ux[0]:.1f}->{ua[0]:.2f} us ({ux[0]/ua[0]:.1f}x) | Q16={ux[1]:.1f}->{ua[1]:.2f} us ({ux[1]/ua[1]:.1f}x)')
+    print(f'  1.5dB FER/UER: SC {v60["fu_sc_ex"].tolist()}->{v60["fu_sc_av"].tolist()} | Q16 {v60["fu_q_ex"].tolist()}->{v60["fu_q_av"].tolist()}')
+    for li, Lx in enumerate((126, 256)):
+        for mi, lbl in enumerate(v60['pareto_labels']):
+            s = v60['pareto_stats'][li, mi]
+            print(f'  Pareto L={Lx} {lbl:22s}: Med={s[0]:5.1f} WM-p99={s[2]:5.1f} Max={s[3]:5.1f} KiB={s[4]:5.1f} Nodes={int(s[5]):4d} Edges={int(s[6]):5d}')
+
+print(f'\n[Done] Generated all streamlined Rev60 LaTeX tables and publication figures in {OUT_DIR}!')

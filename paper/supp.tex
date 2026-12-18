@@ -9,7 +9,7 @@
 \title{Supplementary Material for CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index}
 \author{W.~S.~Gao}
 \maketitle
-\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete Rev59 standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2}, zero-FP 7-bit-LLR \texttt{int16} L1D-resident decoder (with explicit \texttt{int16} non-overflow proof), 16-method $L=256$ flagless study, zero-tail TBCC front-end (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority tests, 655,360-word SNR sweep with Proposition~9 C timing and $\pm2$~dB mismatch sensitivity, and external $L_{\rm list}$-SLVD comparison (\texttt{v59\_forney\_ext.npz}). Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
+\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete Rev60 standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2} and Corollary~2 nibble-compressed/all-16-bit quotient Pareto frontier, zero-FP 7-bit-LLR \texttt{int16} L1D-resident decoders (150.5~KiB 8-bit and 98.0~KiB nibble-compressed peak, with explicit \texttt{int16} non-overflow proof), 16-method $L=256$ flagless study, zero-tail TBCC front-end (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority, 655,360-word SNR sweep with Corollary~3 register-only Jensen-AVX2 Proposition~9 certificates ($32$--$36\times$ speedup) and $\pm2$~dB mismatch sensitivity, and external $L_{\rm list}$-SLVD comparison (\texttt{v59\_forney\_ext.npz}, \texttt{v60\_innovations.npz}). Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
 \begin{center}\small
 \begin{tabular}{lll}\toprule
 Main paper&Here&Supporting evidence\\\midrule
@@ -74,7 +74,7 @@ Each method processes the complete array in fixed word order, with method order 
 \medskip\noindent\textbf{Competitive-amortized Tier-2 budget ($E_2=4L$) and QPT-ordered root seeds.} Tier~1 ($B_8$, $E_0=256$) resolves 50.7\% of recoverable 64-state rank-32 words without bounds or indexing. Tier~2 enforces a single competitive budget $E_2=4L$ ($504$ edges at $L=126$, $1024$ at $L=256$), split as $E_b=2L$ for index construction (with Proposition~2 rollback if reached) and $E_w=2L+E_b^{\rm rem}$ for Tier-2 search, applied identically across all indexed QPT comparators (\textsc{SB-Jump-QPT} receives the same $4L$ search budget). Upon Tier-3 escalation, surviving unindexed root seeds are sorted in a 512-byte stack array by ascending $f_j=a_j+\mathrm{lb}_{\rm QPT}$, cutting \textsc{SB-Post-255-QPT} max edges to 4636 ($L=126$) and 11,777 ($L=256$)---lowest among all heap-free QPT decoders.
 
 \newpage
-\noindent\textbf{Standalone storage accounting.} Both \texttt{DataBase} and \texttt{DataZNM} share compile-time verified identical sizes (6472, 11,936, 89,840, and 182,536~bytes across 4, 8, 64/$L{=}126$, and 64/$L{=}256$). The active \textsc{SB-Post-255} index is exactly \textbf{1021~bytes ($\le1$~KiB)}, giving $+0.7$~KiB over \textsc{Post-255} (95.7 vs.\ 95.0~KiB). When Tier~3 activates, the isolated \texttt{noinline} frame allocates prefix-skipped stride-2 \texttt{Dual16S2} ($\lceil(L-m-16)/2\rceil\cdot 32S+64$~bytes including \texttt{nu\_root[32]} and 32-B-aligned \texttt{delta\_lo}: 6.56, 13.06, 104.06, and 234.06~KiB at 4, 8, 64/$L{=}126$, and 64/$L{=}256$; \texttt{Single16S2} uses half). In our 7-bit-LLR \texttt{int16} build (\textsc{FXP-SB-Post-QPT}), \texttt{DataFXP56} occupies \textbf{41,384~bytes (40.4~KiB)}---verified at compile time to fit inside a 48-KiB L1D cache---yielding 150.7~KiB Tier-3 peak (354 nodes, 4920 edges).
+\noindent\textbf{Standalone storage accounting.} Both \texttt{DataBase} and \texttt{DataZNM} share compile-time verified identical sizes (6472, 11,936, 89,840, and 182,536~bytes across 4, 8, 64/$L{=}126$, and 64/$L{=}256$). The active \textsc{SB-Post-255} index is exactly \textbf{1021~bytes ($\le1$~KiB)}, giving $+0.7$~KiB over \textsc{Post-255} (95.7 vs.\ 95.0~KiB). When Tier~3 activates, the isolated \texttt{noinline} frame allocates prefix-skipped stride-2 \texttt{Dual16S2} ($\lceil(L-m-16)/2\rceil\cdot 32S+64$~bytes including \texttt{nu\_root[32]} and 32-B-aligned \texttt{delta\_lo}: 6.56, 13.06, 104.06, and 234.06~KiB at 4, 8, 64/$L{=}126$, and 64/$L{=}256$; \texttt{Single16S2} uses half). In our 7-bit-LLR \texttt{int16} build (\textsc{FXP-SB-Post-QPT}), \texttt{DataFXP56} occupies \textbf{41,384~bytes (40.4~KiB)}---verified at compile time to fit inside a 48-KiB L1D cache---yielding 150.5~KiB Tier-3 peak (354 nodes, 5026 edges), or \textbf{98.0~KiB} total peak via Corollary~2's 52.0-KiB 4-bit nibble-compressed \texttt{Dual16FXPNib60} (\textsc{FXP-SB-Post-Nib}, 452 nodes, 7631 edges).
 
 \medskip\noindent\textbf{Paired resampling.} Taking each word's median across twelve calls per arm and drawing 4000 paired bootstrap replicates of 2048 words (seed 507011), comparator minus \textsc{SB-Post-255-QPT}:
 \begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}\sloppy
@@ -107,9 +107,9 @@ Pooled & 655,360 & 4045 & 4001 & $(85,129)$ & 0.003 & $-3.04\times10^{-5}$ & 72 
 \end{tabular}
 \end{table}
 
-\noindent\textbf{Prop.~9 C timing, $\pm2$~dB SNR mismatch, and external $L_{\rm list}$-SLVD (\texttt{v59\_forney\_ext.npz}).} Exact scalar binary64 C Jacobian Log-MAP (\texttt{go59\_forney}, matching NumPy to $<4\times10^{-13}$) takes 195.1~\us{}/fallback for $\Lambda_{\rm conv}$ ($\le0.33, 0.81, 3.5, 9.5$~\us{} amortized at $4.5, 4.0, 3.5, 3.0$~dB) and 2363.2~\us{}/fallback for unvectorized $\Lambda_{\pi_1}$. Table~\ref{tab:ext} summarizes both the $\pm2$~dB SNR-mismatch audit and the external comparison against exact $L_{\rm list}$-SLVD (\texttt{go59\_slvd\_list}, $N=8192$/point).
+\noindent\textbf{Cor.~3 Jensen-AVX2 Prop.~9 timing, $\pm2$~dB mismatch, external $L_{\rm list}$-SLVD, and Cor.~2 quotient Pareto.} Across all 6799 fallback frames at 1.5~dB ($N=16{,}384$; \texttt{v60\_innovations.npz}), our register-only Jensen-AVX2 kernel (\texttt{go60\_forney\_avx2}) achieves \textbf{0/6799} admissibility violations vs.\ scalar binary64 C (\texttt{go59\_forney}) with median slack $+0.027$/$+0.014$~nats (max $+0.092$/$+0.075$), cutting single-call fallback latency \textbf{35.5$\times$} for $\Lambda_{\rm conv}$ (189.5 to \textbf{5.34~\us{}}; $\le0.022$~\us{} amortized at 4.0~dB) and \textbf{31.8$\times$} for $\Lambda_{\pi_1}$ (2320.4 to \textbf{72.93~\us{}}; $\le0.31$~\us{} amortized at 4.0~dB) while keeping identical UER (1.5~dB FER/UER: SC 1378/7 vs.\ 1359/7; Q16 1261/6 vs.\ 1247/6). Table~\ref{tab:ext} reports the $\pm2$~dB mismatch audit (\texttt{v59\_forney\_ext.npz}), external $L_{\rm list}$-SLVD benchmark, and the Corollary~2 quotient bit-width/dimension Pareto frontier across $L\in\{126,256\}$.
 
-\begin{table}[ht]\centering\caption{Left: Proposition~9 $\pm2$~dB SNR-mismatch audit (FER/UER at 1.5~dB, $N=16{,}384$, raw 870/16; and 2.5~dB, $N=32{,}768$, raw 29/0). Right: External exact $L_{\rm list}$-SLVD vs.\ rank-32 closed-ball \textsc{SB-Post-255-QPT} ($N=8192$/point; FER count, UER count, p99~\us).}\label{tab:ext}\footnotesize\setlength{\tabcolsep}{3.6pt}
+\begin{table}[ht]\centering\caption{Top-left: Prop.~9 $\pm2$~dB SNR-mismatch audit (FER/UER at 1.5~dB, $N=16{,}384$, raw 870/16; 2.5~dB, $N=32{,}768$, raw 29/0). Top-right: External exact $L_{\rm list}$-SLVD vs.\ rank-32 \textsc{SB-Post-255-QPT} ($N=8192$/pt; FER/UER, p99~\us). Bottom: Cor.~2 quotient bit-width/dimension Pareto on best-first \textsc{A*-FP} (64~states, $r=32$, 100\% bit-exact).}\label{tab:ext}\footnotesize\setlength{\tabcolsep}{3.4pt}
 \begin{tabular}{rrrrr}\toprule
 $\Delta_{\rm est}$ & \multicolumn{2}{c}{1.5~dB} & \multicolumn{2}{c}{2.5~dB}\\
 (dB) & SC & Q16 & SC & Q16\\\midrule
@@ -118,7 +118,7 @@ $-1.0$ & 1223/7 & 1214/7 & 85/0 & 72/0\\
 $0.0$  & 1359/7 & 1247/6 & 175/0 & 116/0\\
 $+1.0$ & 1753/5 & 1460/6 & 314/0 & 189/0\\
 $+2.0$ & 2311/5 & 1715/4 & 586/0 & 261/0\\\bottomrule
-\end{tabular}\hspace{1.2em}
+\end{tabular}\hspace{1.0em}
 \begin{tabular}{lrrr}\toprule
 Decoder ($N{=}8192$) & 1.5~dB & 2.0~dB & 2.5~dB\\\midrule
 SLVD ($L_{\rm list}{=}16$) & 1462/0 & 535/0 & 104/0\\
@@ -127,6 +127,17 @@ SLVD ($L_{\rm list}{=}64$) & 938/1 (142.4) & 246/0 (104.1) & 38/0 (30.3)\\
 SLVD ($L_{\rm list}{=}128$) & 726/2 (265.0) & 173/0 (159.5) & 24/0 (48.1)\\
 SLVD ($L_{\rm list}{=}256$) & 554/2 & 125/1 & 14/0\\
 \textbf{Rank-32 QPT} & \textbf{410}/5 (\textbf{52.6}) & \textbf{76}/5 (\textbf{47.4}) & \textbf{9}/0 (\textbf{27.2})\\\bottomrule
+\end{tabular}\\[6pt]
+\begin{tabular}{lrrrrrrr}\toprule
+Quotient architecture ($r{=}32$) & $L$ & Med. & WM-p99 & Max & KiB & Nodes & Edges\\\midrule
+\textbf{Dual-QPT-16$\times$2 (8-bit, 8 CRC bits)} & 126 & 18.0 & \textbf{41.0} & 80.8 & 203.0 & 252 & 4,472\\
+Dual-QPT-Nib (4-bit stored, 5$\times$ comp.) & 126 & 18.8 & 47.1 & 107.1 & \textbf{163.0} & 296 & 5,451\\
+Quad-QPT-Nib (all 16 CRC bits, 4-bit) & 126 & 24.5 & 47.5 & 68.8 & 211.1 & 174 & 3,229\\
+Quad-QPT-8b (all 16 CRC bits, 8-bit) & 126 & 22.3 & 42.4 & \textbf{61.9} & 314.8 & \textbf{142} & \textbf{2,858}\\\midrule
+Dual-QPT-16$\times$2 (8-bit, 8 CRC bits) & 256 & 37.8 & 94.0 & 176.7 & 432.0 & 409 & 16,651\\
+Dual-QPT-Nib (4-bit stored, 5$\times$ comp.) & 256 & 41.5 & 100.9 & \textbf{161.9} & \textbf{319.0} & 487 & 19,682\\
+Quad-QPT-Nib (all 16 CRC bits, 4-bit) & 256 & 52.4 & 107.9 & 182.5 & 439.6 & 282 & 11,510\\
+Quad-QPT-8b (all 16 CRC bits, 8-bit) & 256 & 47.2 & \textbf{88.4} & 214.4 & 665.6 & \textbf{230} & \textbf{8,977}\\\bottomrule
 \end{tabular}
 \end{table}
 
@@ -137,8 +148,8 @@ SLVD ($L_{\rm list}{=}256$) & 554/2 & 125/1 & 14/0\\
 \begin{center}\footnotesize\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{ll}\toprule
 Reproduction entry&Scope\\\midrule
-\texttt{bench\_v57.c}&25 binary64 decoders, \textsc{Dual-QPT}, \texttt{int16} FXP, $L{=}256$, TBCC, C Forney, $L_{\rm list}$-SLVD\\
-\texttt{run\_v57\_experiments.py}&3-process 25-method+FXP, $L{=}256$, $2^{\pm830}/10^{\pm250}$, SNR/McNemar, TBCC, \texttt{ext} audit\\
+\texttt{bench\_v57.c}&25 binary64 arms, \textsc{Dual/Quad-QPT}, \texttt{int16} FXP/\textsc{Nib}, $L{=}256$, TBCC, AVX2 Forney, SLVD\\
+\texttt{run\_v57\_experiments.py}&3-process 25-method+FXP, $L{=}256$, $2^{\pm830}/10^{\pm250}$, SNR/McNemar, TBCC, \texttt{ext}, \texttt{v60}\\
 \texttt{gen\_tables\_and\_figs\_v57.py}&Bonferroni bootstrap, main Tables II--V, Figs. 3--4 and supplement tables\\
 \texttt{margin.ps1}, \texttt{forest.py}&Second-match and structural audits\\\bottomrule
 \end{tabular}
@@ -164,7 +175,8 @@ SB-Jump-QPT &12.9&68.1&49.00&89.8\\
 SB-Idx-50-QPT (1012~B) &14.4&69.0&51.05&73.2\\
 SB-Idx-255-QPT (3062~B) &14.9&69.4&50.05&65.6\\
 \textbf{SB-Post-255-QPT (1021~B)} &15.5&70.0&51.08&93.4\\
-\textbf{FXP-SB-Post-QPT (7-bit \texttt{int16})} &22.6&64.8&48.76&70.8\\\bottomrule
+\textbf{FXP-SB-Post-QPT (\texttt{i16}, 150.5~KiB)} &14.5&65.4&46.89&76.5\\
+\textbf{FXP-SB-Post-Nib (\texttt{i16}, 98.0~KiB)} &14.5&74.5&54.26&90.0\\\bottomrule
 \end{tabular}
 \end{center}
 \end{document}
