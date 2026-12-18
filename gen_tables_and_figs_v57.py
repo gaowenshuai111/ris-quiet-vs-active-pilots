@@ -505,4 +505,97 @@ if v61_p.exists():
     for nm, cnt in zip(v61['ch_names'], v61['ch_counts']):
         print(f'  Channel {nm:24s} (N={N_ch}): f64={cnt[0]:4d} ({100*cnt[0]/N_ch:5.2f}%) | Static16={cnt[1]:4d} ({100*cnt[1]/N_ch:5.2f}%) | BFP-i16={cnt[2]:4d} ({100*cnt[2]/N_ch:5.2f}%)')
 
-print(f'\n[Done] Generated all streamlined Rev61 LaTeX tables and publication figures in {OUT_DIR}!')
+v63_p = Path(data_path('v63_sparse.npz'))
+if v63_p.exists():
+    v63 = np.load(str(v63_p))
+    labels63 = [str(x) for x in v63['arm_labels']]
+    def boot_diff_ci(a, b, q=0.99, n_boot=4000, n_comp=1, seed=6363):
+        rng_b = np.random.default_rng(seed)
+        n = len(a)
+        idx = rng_b.integers(0, n, size=(n_boot, n))
+        if q == 0.5:
+            da = np.median(a[idx], axis=1); db = np.median(b[idx], axis=1)
+        else:
+            da = np.percentile(a[idx], q * 100.0, axis=1); db = np.percentile(b[idx], q * 100.0, axis=1)
+        diff = da - db
+        al = 0.025 / n_comp
+        return float(np.quantile(diff, al)), float(np.quantile(diff, 1.0 - al))
+
+    print('\n=== V63 DUAL-MASK AVX2 SPARSE-BUTTERFLY QPT (Theorem 3) ===')
+    for key, title in [('m126_16', 'Main L=126 r=16 (N=2048)'),
+                       ('m126_32', 'Main L=126 r=32 (N=2048)'),
+                       ('m256_32', 'Main L=256 r=32 (N=2048)'),
+                       ('v126_32', 'Val  L=126 r=32 (N=4096)'),
+                       ('v256_32', 'Val  L=256 r=32 (N=4096)')]:
+        wm = v63['wm_' + key]; mt = v63['meta_' + key]
+        print(f'  --- {title} ---')
+        for ai, lbl in enumerate(labels63):
+            m = mt[ai]
+            print(f'    {lbl:26s}: Med={np.median(wm[ai]):6.2f} WM-p99={np.percentile(wm[ai],99):6.2f} Max={wm[ai].max():6.1f} '
+                  f'KiB={m[0]:5.1f} Nd={int(m[1]):4d} Ed={int(m[2]):6d} A={m[3]:4.1f}% L={m[4]:4.1f}% Sk={int(m[5])}/{int(m[6])}')
+        # Simultaneous 6-contrast Bonferroni CIs (Dense - Sparse across 5 arch pairs + P512-C - P512-MR)
+        pairs = [(0,1,'A*'), (2,3,'Jump'), (4,5,'Post'), (6,7,'P512(C-MR)'), (8,9,'FXP'), (10,11,'FXP-Nib17')]
+        print('    6-contrast Bonf95 CIs (Dense - Sparse, [Med] | [WM-p99]):')
+        for i0, i1, nm in pairs:
+            mlo, mhi = boot_diff_ci(wm[i0], wm[i1], 0.5, 4000, 6, 6300 + i0)
+            plo, phi = boot_diff_ci(wm[i0], wm[i1], 0.99, 4000, 6, 6400 + i0)
+            pm = np.median(wm[i0]) - np.median(wm[i1])
+            pp = np.percentile(wm[i0], 99) - np.percentile(wm[i1], 99)
+            print(f'      {nm:12s}: Med {pm:+6.2f} [{mlo:+6.2f},{mhi:+6.2f}] | WM-p99 {pp:+6.2f} [{plo:+6.2f},{phi:+6.2f}] us')
+
+    # Generate main-paper compact Table VI (sparse.tex): Unified L=126 & L=256 dense vs sparse across ALL architectures!
+    w126, m126 = v63['wm_m126_32'], v63['meta_m126_32']
+    w256, m256 = v63['wm_m256_32'], v63['meta_m256_32']
+    w16,  m16  = v63['wm_m126_16'], v63['meta_m126_16']
+    def frow(lbl, w, m, bold=False):
+        s = f'{lbl} & {np.median(w):.1f} & {np.percentile(w,99):.1f} & {m[0]:.1f} & {int(m[2]):,}'
+        if bold:
+            return f'\\textbf{{{lbl}}} & \\textbf{{{np.median(w):.1f}}} & \\textbf{{{np.percentile(w,99):.1f}}} & \\textbf{{{m[0]:.1f}}} & \\textbf{{{int(m[2]):,}}}'
+        return s
+    sp_rows = [
+        (0,  'A*-FP-QPT (dense)',          False),
+        (1,  'A*-FP-SpQPT (Thm.~3)',       False),
+        (2,  'SB-Jump-QPT (dense)',        False),
+        (3,  'SB-Jump-SpQPT',              False),
+        (4,  'SB-Post-255-QPT (dense)',    False),
+        (5,  'SB-Post-255-SpQPT',          True),
+        (6,  'SB-Post-SpQPT ($P{=}512$ C)',  False),
+        (7,  'SB-Post-SpQPT ($P{=}512$ MR)', False),
+        (8,  'FXP-SB-Post-QPT (dense)',    False),
+        (9,  'FXP-SB-Post-SpQPT (8b)',     True),
+        (10, 'FXP-SB-Post-Nib17 (dense)',  False),
+        (11, 'FXP-SB-Post-SpNib17 (4b)',   True),
+    ]
+    out_sp = [
+        r'\begin{tabular}{lrrrr|rrrr}\toprule',
+        r'& \multicolumn{4}{c|}{$L=126$, rank 32 ($P{=}1856$)} & \multicolumn{4}{c}{Flagless $L=256$, rank 32 ($P{=}2560$)}\\',
+        r'Architecture (64 states) & Med. & WM-p99 & KiB & Edges & Med. & WM-p99 & KiB & Edges\\\midrule',
+    ]
+    for ai, lbl, bld in sp_rows:
+        if ai in (6, 8):
+            out_sp.append(r'\midrule')
+        l1 = f'{np.median(w126[ai]):.1f} & {np.percentile(w126[ai],99):.1f} & {m126[ai,0]:.1f} & {int(m126[ai,2]):,}'
+        l2 = f'{np.median(w256[ai]):.1f} & {np.percentile(w256[ai],99):.1f} & {m256[ai,0]:.1f} & {int(m256[ai,2]):,}'
+        if bld:
+            out_sp.append(f'\\textbf{{{lbl}}} & \\textbf{{{np.median(w126[ai]):.1f}}} & {np.percentile(w126[ai],99):.1f} & \\textbf{{{m126[ai,0]:.1f}}} & \\textbf{{{int(m126[ai,2]):,}}} & \\textbf{{{np.median(w256[ai]):.1f}}} & {np.percentile(w256[ai],99):.1f} & \\textbf{{{m256[ai,0]:.1f}}} & \\textbf{{{int(m256[ai,2]):,}}}\\\\')
+        else:
+            out_sp.append(f'{lbl} & {l1} & {l2}\\\\')
+    out_sp.append(r'\bottomrule\end{tabular}')
+    (OUT_DIR / 'sparse.tex').write_text('\n'.join(out_sp) + '\n', encoding='utf-8')
+
+    # Same-depth 8192-word SLVD-256 summary + paired CIs
+    print('\n=== V63 SAME-DEPTH 8192-WORD EXTERNAL SLVD-256 & ISO-UER ===')
+    s_wm = v63['slvd256_wm']; s_fu = v63['slvd256_fu']
+    for si, eb in enumerate(v63['slvd_snrs']):
+        ci_ds = boot_diff_ci(s_wm[si,1], s_wm[si,2], 0.99, 4000, 1, 6500 + si)
+        ci_df = boot_diff_ci(s_wm[si,1], s_wm[si,3], 0.99, 4000, 1, 6600 + si)
+        print(f'  {eb:.1f} dB: SLVD-256 {s_fu[si,0,0]}/{s_fu[si,0,1]} ({np.percentile(s_wm[si,0],99):.2f}us) | '
+              f'Dense {s_fu[si,1,0]}/{s_fu[si,1,1]} ({np.percentile(s_wm[si,1],99):.2f}us) | '
+              f'Sparse {s_fu[si,2,0]}/{s_fu[si,2,1]} ({np.percentile(s_wm[si,2],99):.2f}us) | '
+              f'FXP-SpNib17 {s_fu[si,3,0]}/{s_fu[si,3,1]} ({np.percentile(s_wm[si,3],99):.2f}us) '
+              f'|| 95%CI(Dn-Sp)=[{ci_ds[0]:+.2f},{ci_ds[1]:+.2f}], (Dn-FXPSpNib)=[{ci_df[0]:+.2f},{ci_df[1]:+.2f}]')
+    for si, eb in enumerate((1.0, 1.5)):
+        r = v63['iso_res'][si]
+        print(f'  Iso-UER {eb:.1f} dB: SC UER={int(r[0])} FER={int(r[1])} | Q16(tau={r[4]:.2f}) UER={int(r[2])} FER={int(r[3])} (saved {int(r[5])})')
+
+print(f'\n[Done] Generated all streamlined Rev63 LaTeX tables and publication figures in {OUT_DIR}!')

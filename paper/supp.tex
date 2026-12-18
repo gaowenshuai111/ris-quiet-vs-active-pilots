@@ -1,24 +1,25 @@
 \documentclass[journal,10pt,onecolumn]{IEEEtran}
 \usepackage[letterpaper,margin=0.88in]{geometry}
-\usepackage{amsmath,amssymb,booktabs,url}
+\usepackage{amsmath,amssymb,booktabs,url,placeins}
 \usepackage[hidelinks]{hyperref}
 \newcommand{\us}{\ensuremath{\mu\mathrm{s}}}
 \renewcommand{\thesection}{S.\Roman{section}}
 \renewcommand{\thetable}{S\arabic{table}}
 \input{font}\begin{document}
-\title{Supplementary Material for CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index}
+\title{Supplementary Material for CRC-Constrained Traceback With Homomorphic Sparse Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index}
 \author{W.~S.~Gao}
 \maketitle
-\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2} and Corollary~2 exact 15-level \textsc{Nib17} / all-16-bit quotient Pareto frontier, dyadic block-floating-point \texttt{int16} L1D decoders (\textsc{BFP-i16}: 150.5~KiB 8-bit and 98.0~KiB \textsc{Nib17} at $L=126$; 322.7/205.2~KiB at flagless $L=256$, with explicit non-overflow proof), real-world wireless channel validation ($\pm20$~dB AGC, i.i.d.\ Rayleigh fading, 16-QAM BICM), end-to-end 2D-SIMD zero-tail TBCC vs.\ zero-terminated decoding (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority over 655,360 words, formally admissible candidate-shifted \texttt{FE\_UPWARD} Jensen-AVX2 Proposition~9 certificates ($25$--$65\times$ speedup, 0 violations across 1--30~dB) with $\pm2$~dB mismatch, and external $L_{\rm list}$-SLVD (\texttt{v59\_forney\_ext.npz}, \texttt{v61\_innovations.npz}). Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
+\noindent\textbf{Reading guide.} Sections~S.IV--S.VI document the complete standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2} and Corollary~2 exact 15-level \textsc{Nib17} / all-16-bit quotient Pareto frontier, Theorem~3 dual-mask sparse-butterfly verification (\texttt{oracle\_v63.py}, 4096-word held-out validation, $r=16$ and $P=512$ multi-resolution strided pool CIs, same-depth 8192-word \textsc{SLVD-256}, and iso-UER audit in \texttt{v63\_sparse.npz}), dyadic \textsc{BFP-i16} L1D decoders (150.5/98.0~KiB dense and 106.0/77.0~KiB sparse at $L=126$; 322.7/205.2 and 172.3/132.3~KiB at flagless $L=256$, with explicit non-overflow proof), wireless channel validation ($\pm20$~dB AGC, Rayleigh, 16-QAM), 2D-SIMD zero-tail TBCC (\texttt{v57\_tbcc.npz}), paired McNemar comparison over 655,360 words, and directed-rounding \texttt{FE\_UPWARD} Jensen-AVX2 Proposition~9 certificates (\texttt{v59\_forney\_ext.npz}, \texttt{v61\_innovations.npz}). Sections~S.I--S.II and S.VII preserve continuity and the complete file map.
 \begin{center}\small
 \begin{tabular}{lll}\toprule
 Main paper&Here&Supporting evidence\\\midrule
 II, Table I&S.I&Codes, receiver and historical fixed-depth link check\\
 III--IV&S.II&Coordinate test, seed sets and forward-pass controls\\
 IV--V, Figs. 1--2&S.III&Reconstruction, overflow and longer-stage ($L=256$) extension\\
-VI--VII, Alg.~1, Figs. 3--4, Tables II--IV&S.IV&All 25 arms, standalone footprint, unified work, Bonferroni CIs\\
-VII-D, Table V and Appendix&S.V&Exact homogeneity, paired McNemar non-inferiority, Forney UER\\
-VII--VIII, archive&S.VI&Historical selector, earlier cohorts and file map\\\bottomrule
+VI--VII, Alg.~1, Fig.~3, Tables II--IV&S.IV&All 25 arms, standalone footprint, unified work, Bonferroni CIs\\
+VII-E, Fig.~4, Table VI&S.V&Exact homogeneity, paired McNemar comparison, Forney UER, TBCC\\
+VI-C, VII-D--E, Thm.~3, Table V&S.VI&Dual-mask oracle, held-out validation, $r{=}16$, same-depth SLVD-256\\
+VII--VIII, archive&S.VII&Historical selector, complete file map, and 64-state summary\\\bottomrule
 \end{tabular}
 \end{center}
 \section{Link Context and Fixed Depth}
@@ -85,16 +86,16 @@ Each method processes the complete array in fixed word order, with method order 
 \end{itemize}
 No assumption of independent repeated timings is made, and there is no cross-host replication.
 
-\section{Exact Homogeneity, Paired Non-Inferiority, and Certified UER}
+\section{Exact Homogeneity, Paired FER Comparison, and Certified UER}
 Every binary64 arm is verified for bit-exact equality of decoded words, acceptance and excess cost against eager A* across all analog inputs, and exact equality of optimal excess on all $2^{-10}$-rounded inputs (18 of 12,288 word--rank cases changing output or acceptance). On a 256-word 64-state rank-32 rescaling audit (with exact \texttt{INFINITY} forward sentinels), all 13 anchored \texttt{E5M3} and \textsc{Dual-QPT} arms achieved exact $0.0$ relative cost homogeneity error at dyadic $\alpha\in\{2^{-830},2^{830}\}$ and $<10^{-11}$ at decimal $\alpha\in\{10^{-250},10^{250}\}$, with 100\% identical decoded words. An independent NumPy DP rescored returned words with max discrepancy $\le5.69\times10^{-13}$. Table~\ref{tab:mar} retains the second-match margin reference.
 
 \begin{table}[ht]\centering\caption{Correct/wrong deliveries converted to erasures by a strict second-match margin threshold.}\label{tab:mar}\input{mar}\end{table}
 
 \noindent\textbf{\textsc{BFP-i16} quantization and non-overflow bound.} Inputs are quantized via $q_i=\operatorname{clip}_{[-63,63]}(\operatorname{round}(2^{e_{\rm blk}}y_i))$ with dyadic block exponent $e_{\rm blk}=\operatorname{clip}_{[-950,950]}(4-\lfloor\log_2(\bar m\sqrt{2})\rfloor)$, $\bar m=\frac{1}{2L}\sum_i|y_i|$, giving exact $16y$ on nominal AWGN and exact 0.0 dyadic cost homogeneity error across $\alpha=2^{\pm830}$. With $|q_i|\le63$, branch metrics lie in $[-126,+126]$ (width~252). Because any two reachable 64-state ($m=6$) nodes share a common ancestor 6~stages earlier, the live path-metric spread never exceeds $6\times252=1512$. Subtracting $D_t(0)$ from live states ($<20{,}000$) every 32~stages bounds every live path metric and ACS candidate within $[-5544,+5544]$ ($1512+32\times126=5544\ll20{,}000$), keeps unreachable sentinels within $\mathrm{INF16}\pm126\in[27{,}874,28{,}126]\subset(20{,}000,32{,}767)$, and bounds every losing gap by $|l-r|\le1512+252=1764$; hence signed \texttt{int16} ACS never saturates or wraps.
 
-\medskip\noindent\textbf{SNR sweep, McNemar non-inferiority, and UER certificates.} Using \texttt{run\_v57\_experiments.py} on the 64-state $L=126$ code ($R_{\rm eff}=104/252=0.4127$), we sweep true $E_b/N_0\in\{1.0,1.5,\dots,4.5\}$~dB across 655,360 paired Gaussian realizations. Table~\ref{tab:mcn} reports paired discordant counts ($n_{01}$: binary64 succeeded, 7-bit-LLR \texttt{int16} failed; $n_{10}$: vice versa), exact two-sided McNemar $p$-values, one-sided 95\% non-inferiority upper bounds on $\Delta\mathrm{FER}=\mathrm{FER}_{\rm i16}-\mathrm{FER}_{\rm f64}$ (exact Clopper--Pearson $-\ln(0.05)/N$ when $n_{01}=n_{10}=0$: $+2.29\times10^{-5}$ per 131,072-word point and $+7.62\times10^{-6}$ pooled across 393,216 words at $\ge3.5$~dB), and side-by-side FER/UER counts for Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) and 4-bit Quotient ($\eta_{\pi_1}\le5.32$) certificates. Latency in Fig.~4(b) averages three randomized sweeps over the first 4096 words/SNR at rank~32.
+\medskip\noindent\textbf{SNR sweep, McNemar comparison, and UER certificates.} Using \texttt{run\_v57\_experiments.py} on the 64-state $L=126$ code ($R_{\rm eff}=104/252=0.4127$), we sweep true $E_b/N_0\in\{1.0,1.5,\dots,4.5\}$~dB across 655,360 paired Gaussian realizations. No engineering non-inferiority margin was prespecified: Table~\ref{tab:mcn} reports paired discordant counts ($n_{01}$: binary64 succeeded, \textsc{BFP-i16} failed; $n_{10}$: vice versa), exact two-sided McNemar $p$-values (testing equal marginal error probabilities), descriptive one-sided 95\% normal upper bounds $\hat d+1.645\sqrt{(n_{01}+n_{10})/N^2-\hat d^2/N}$ on $\Delta\mathrm{FER}=\mathrm{FER}_{\rm i16}-\mathrm{FER}_{\rm f64}$ (exact Clopper--Pearson $1-0.05^{1/N}\simeq-\ln(0.05)/N$ on harmful discordances when $n_{01}=n_{10}=0$: $+2.29\times10^{-5}$ per 131,072-word point and $+7.62\times10^{-6}$ pooled across 393,216 words at $\ge3.5$~dB), and FER/UER counts for Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) and 4-bit Quotient ($\eta_{\pi_1}\le5.32$). Latency in Fig.~4(b) averages three randomized sweeps over the first 4096 words/SNR at rank~32.
 
-\begin{table}[ht]\centering\caption{Paired 655,360-word SNR audit (64~states, $L=126$, rank~32): 7-bit-LLR \texttt{int16} vs.\ binary64 McNemar non-inferiority (exact Clopper--Pearson UB95 on zero-discordance cells) and Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) vs.\ Quotient-16 ($\eta_{\pi_1}\le5.32$) UER certificates.}\label{tab:mcn}\footnotesize\setlength{\tabcolsep}{3.8pt}
+\begin{table}[!ht]\centering\caption{Paired 655,360-word SNR audit (64~states, $L=126$, rank~32): 7-bit-LLR \texttt{int16} vs.\ binary64 McNemar comparison (exact Clopper--Pearson UB95 on zero-discordance cells) and Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) vs.\ Quotient-16 ($\eta_{\pi_1}\le5.32$) UER certificates.}\label{tab:mcn}\footnotesize\setlength{\tabcolsep}{3.8pt}
 \begin{tabular}{rrrrrrrrrr}\toprule
 $E_b/N_0$ & $N$ & f64 fail & i16 fail & $(n_{01},n_{10})$ & McNemar $p$ & UB95 ($\Delta$FER) & Raw UER & SC UER (FER) & Q16 UER (FER)\\\midrule
 1.0~dB & 16,384 & 2743 & 2717 & $(51,77)$ & 0.027 & $-4.51\times10^{-4}$ & 46 & 17 (3545) & 22 (3423)\\
@@ -109,7 +110,7 @@ Pooled & 655,360 & 4045 & 4001 & $(85,129)$ & 0.003 & $-3.04\times10^{-5}$ & 72 
 
 \noindent\textbf{Cor.~3 \texttt{FE\_UPWARD} Prop.~9 timing, $\pm2$~dB mismatch, external $L_{\rm list}$-SLVD, Cor.~2 \textsc{Nib17} Pareto, wireless channels, and end-to-end 2D-SIMD TBCC.} Across all 6799 fallback frames at 1.5~dB plus 1492 high-SNR (1.0--30.0~dB) and adversarial 20~dB burst frames (\texttt{v61\_innovations.npz}), our candidate-shifted \texttt{FE\_UPWARD} Jensen-AVX2 kernel (\texttt{go61\_forney\_avx2}) achieves \textbf{0 violations} vs.\ exact scalar binary64 C (\texttt{go59\_forney}: 165.2/2017.0~\us{}): 16-knot runs in \textbf{6.76/58.56~\us{}} ($24.5\times$/$34.4\times$; median slack $+0.027$/$+0.014$, max $+0.092$/$+0.074$~nats; 1.5~dB FER/UER SC 1378/7 vs.\ 1359/7, Q16 1260/6 vs.\ 1247/6), while 8-knot reaches \textbf{4.69/31.06~\us{}} (\textbf{35.2$\times$/64.9$\times$}; Q16 FER/UER 1310/6 still strictly beating exact SC 1359/7). Tables~\ref{tab:ext}--\ref{tab:ch_tbcc} report the $\pm2$~dB mismatch audit, external $L_{\rm list}$-SLVD, Cor.~2 \textsc{Nib17} quotient Pareto, real-world wireless channel validation (\textsc{BFP-i16} vs.\ static $16y$), and end-to-end 2D-SIMD zero-tail TBCC vs.\ zero-terminated decoding.
 
-\begin{table}[!ht]\centering\caption{Top-left: Prop.~9 $\pm2$~dB SNR-mismatch audit (FER/UER at 1.5~dB, $N=16{,}384$, raw 870/16; 2.5~dB, $N=32{,}768$, raw 29/0). Top-right: External exact $L_{\rm list}$-SLVD vs.\ rank-32 \textsc{SB-Post-255-QPT} ($N=8192$/pt; FER/UER, p99~\us). Bottom: Cor.~2 exact 15-level \textsc{Nib17} quotient Pareto on \textsc{A*-FP} (64~states, $r=32$, 100\% bit-exact).}\label{tab:ext}\footnotesize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{3.0pt}
+\begin{table}[!ht]\centering\caption{Top-left: Prop.~9 $\pm2$~dB SNR-mismatch audit (FER/UER at 1.5~dB, $N=16{,}384$, raw 870/16; 2.5~dB, $N=32{,}768$, raw 29/0). Top-right: External exact $L_{\rm list}$-SLVD vs.\ rank-32 \textsc{SB-Post-255-QPT} ($N=8192$/pt; FER/UER, p99~\us; same-depth $L_{\rm list}=256$ timing in Table~\ref{tab:v63}). Bottom: Cor.~2 exact 15-level \textsc{Nib17} quotient Pareto on \textsc{A*-FP} (64~states, $r=32$, 100\% bit-exact).}\label{tab:ext}\footnotesize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{3.0pt}
 \begin{tabular}{rrrrr}\toprule
 $\Delta_{\rm est}$ & \multicolumn{2}{c}{1.5~dB} & \multicolumn{2}{c}{2.5~dB}\\
 (dB) & SC & Q16 & SC & Q16\\\midrule
@@ -141,7 +142,7 @@ Quad-QPT-8b (all 16 CRC bits, 8-bit) & 256 & 47.0 & \textbf{67.1} & \textbf{108.
 \end{tabular}
 \end{table}
 
-\begin{table}[!t]\centering\caption{Left: Wireless channel FER ($N=8192$/case, $r=32$): binary64 vs.\ static $16y$ vs.\ dyadic \textsc{BFP-i16}. Right: End-to-end 2D-SIMD zero-tail TBCC ($L=120, R=0.4333$) vs.\ zero-terminated ($L=126, R=0.4127$) at identical $E_b/N_0$ ($N=4096$/pt, $r=32$; scan 11.4--13.1~\us).}\label{tab:ch_tbcc}\footnotesize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{2.4pt}
+\begin{table}[!ht]\centering\caption{Left: Wireless channel FER ($N=8192$/case, $r=32$): binary64 vs.\ static $16y$ vs.\ dyadic \textsc{BFP-i16}. Right: End-to-end 2D-SIMD zero-tail TBCC ($L=120, R=0.4333$) vs.\ zero-terminated ($L=126, R=0.4127$) at identical $E_b/N_0$ ($N=4096$/pt, $r=32$; scan 11.4--13.1~\us).}\label{tab:ch_tbcc}\footnotesize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{2.4pt}
 \begin{tabular}{lrrr}\toprule
 Channel ($N{=}8192$) & f64 & Static16 & \textbf{BFP-i16}\\\midrule
 AWGN 1.5~dB (0~dB) & 4.99\% & 4.85\% & \textbf{4.85\%}\\
@@ -165,22 +166,46 @@ $E_b/N_0$ & TBCC FER & ZT FER & TBCC & ZT & Wraps\\
 \end{tabular}
 \end{table}
 
-\section{Historical Controls, File Map, and 64-State Summary}
-\noindent\textbf{Historical observations and selector.} Earlier Windows replay measurements (1607 Rapid and 1609 Mixed final calls per sweep over 12 sweeps, 579 recoverable words/sweep) and the historical input-energy selector (4.22\%, 2.03\% and 4.87\% process savings over regeneration on a mixed sample) are retained solely for continuity; unlike that input-energy selector, all 25 binary64 decoders and \textsc{BFP-i16} evaluated here obey exact Proposition~6 dyadic homogeneity.
+\FloatBarrier
+\section{Theorem 3 Dual-Mask Verification, Held-Out Validation, and Same-Depth SLVD-256}
+\noindent\textbf{Independent poisoned-byte oracle and exactness.} \texttt{oracle\_v63.py} (seed~63001) verifies Theorem~3 on 512 random 10-stage 8-state 8-lane trellises with every inactive buffer slot overwritten by fresh random garbage bytes each stage: all \textbf{233,664} saturated lane comparisons matched dense DP with 0~violations, including all \textbf{133,069} feasible pairs ($R_t+\tilde\nu^{\rm dn}<255\Rightarrow\tilde\nu^{\rm sp}=\tilde\nu^{\rm dn}$). Inside \texttt{run\_v57\_experiments.py v63} (\texttt{v63\_sparse.npz}), all five sparse architectures (\textsc{A*-FP-SpQPT}, \textsc{SB-Jump-SpQPT}, \textsc{SB-Post-255-SpQPT}, \textsc{FXP-SB-Post-SpQPT}, \textsc{FXP-SB-Post-SpNib17}) matched dense outputs bit-for-bit across all 14,336 main and held-out analog words, matched optimal excess across all 2048 $2^{-10}$-rounded word--rank pairs ($L\in\{126,256\},r\in\{16,32\}$), and passed exact $0.0$ dyadic homogeneity at $\alpha\in\{2^{-830},2^{830}\}$. Note that the \texttt{-DMEASURE} unified \emph{Edges} counter skips candidate losing-edge affordability tests wherever $q\notin L_t$ (certified infeasible by Theorem~3).
 
-\begin{center}\scriptsize\setlength{\tabcolsep}{3.5pt}
-\begin{tabular}{ll}\toprule
+\smallskip\noindent\textbf{Held-out validation, $r=16$, same-depth \textsc{SLVD-256}, and iso-UER audit.} Table~\ref{tab:v63} reports simultaneous 6-contrast Bonferroni 95\% CIs (4000 bootstrap draws, dense minus sparse) on main $L=126, r=16$ ($N=2048$) and fresh held-out $L\in\{126,256\}, r=32$ ($N=4096$, seeds $630126,630256$; same-session interleaved 5 sweeps after warmup), alongside the same-depth 8192-word/SNR \textsc{SLVD-256} rerun (3 interleaved sweeps after warmup, seeds $690000+1000i$). On iso-UER matching ($N=16{,}384$), Quotient-16 strictly reduces false-erasure FER at 1.5~dB (\textbf{1200 vs.\ 1359} at UER~7, $\tau'=5.48$, saving 159 erasures) whereas Supercode leads at ultra-low 1.0~dB (3545 vs.\ 3762 at UER~17, $\tau'=4.89$).
+
+\begin{table}[!ht]\centering\caption{Top: Simultaneous 6-contrast Bonferroni 95\% CIs (Dense minus Sparse, \us; $P{=}512$ compares C minus MR) on $L{=}126$ $r{=}16$ ($N{=}2048$) and fresh held-out validation ($N{=}4096$, $r{=}32$). Bottom: Same-depth 8192-word/SNR external \textsc{SLVD-256} vs.\ dense/sparse \textsc{SB-Post-255-QPT} and 77-KiB \textsc{FXP-SB-Post-SpNib17} (FER/UER and WM-p99~\us; 95\% CIs for Dense minus Sparse/SpNib17).}\label{tab:v63}\footnotesize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{lrrrrrr}\toprule
+Contrast & \multicolumn{2}{c}{$L{=}126, r{=}16$ ($N{=}2048$)} & \multicolumn{2}{c}{Val $L{=}126, r{=}32$ ($N{=}4096$)} & \multicolumn{2}{c}{Val $L{=}256, r{=}32$ ($N{=}4096$)}\\
+(Dense$-$Sparse) & Med.\ CI & WM-p99 CI & Med.\ CI & WM-p99 CI & Med.\ CI & WM-p99 CI\\\midrule
+A*-FP & $[+3.1,+3.3]$ & $[+0.85,+1.80]$ & $[+1.5,+1.7]$ & $[-6.26,-2.82]$ & $[+5.1,+5.5]$ & $[-8.73,-1.31]$\\
+SB-Jump & $[-0.1,+0.1]$ & $[+0.90,+2.10]$ & $[-0.1,+0.1]$ & $[-5.38,-3.10]$ & $[+5.4,+5.8]$ & $[-3.30,+0.60]$\\
+SB-Post-255 & $[-0.1,+0.1]$ & $[+0.90,+2.00]$ & $[-0.1,+0.0]$ & $[-5.28,-2.48]$ & $[+5.5,+5.9]$ & $[-2.59,+0.70]$\\
+$P{=}512$ (C$-$MR) & $[-0.1,+0.1]$ & $[-0.45,+0.55]$ & $[-0.1,+0.1]$ & $[+29.8,+55.0]$ & $[-0.3,+0.0]$ & $[+41.7,+67.6]$\\
+FXP-Post (8b) & $[-0.1,+0.0]$ & $[+0.25,+1.40]$ & $[-0.1,+0.4]$ & $[-6.80,-4.40]$ & $[+7.1,+7.5]$ & $[-6.17,-0.27]$\\
+\textbf{FXP-Nib17 (4b)} & $[-0.2,+0.0]$ & $[+3.10,+4.55]$ & $[-0.3,+0.1]$ & $[-4.20,-0.80]$ & $[+10.8,+11.3]$ & $[+3.21,+8.72]$\\\bottomrule
+\end{tabular}\\[4pt]
+\begin{tabular}{lrrrrrr}\toprule
+$E_b/N_0$ & SLVD-256 & Dense Post & Sparse Post & \textbf{FXP-SpNib17 (77~KiB)} & 95\% CI (Dn$-$Sp) & 95\% CI (Dn$-$FXP)\\\midrule
+1.5~dB & 554/2 (454.3) & 410/5 (31.0) & 410/5 (31.5) & \textbf{409}/6 (\textbf{30.5}) & $[-0.90,-0.11]$ & $[-0.10,+1.20]$\\
+2.0~dB & 125/1 (212.9) & 76/5 (28.5) & 76/5 (27.6) & \textbf{76}/5 (\textbf{25.8}) & $[+0.51,+1.19]$ & $[+2.20,+3.20]$\\
+2.5~dB & 14/0 (24.8) & 9/0 (24.1) & 9/0 (21.9) & \textbf{8}/0 (\textbf{19.3}) & $[-0.70,+2.31]$ & $[-1.86,+6.25]$\\\bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage
+\section{Historical Controls, File Map, and 64-State Summary}
+\noindent\textbf{Historical observations and selector.} Earlier Windows replay measurements (1607 Rapid and 1609 Mixed final calls per sweep over 12 sweeps, 579 recoverable words/sweep) and the historical input-energy selector (4.22\%, 2.03\% and 4.87\% process savings over regeneration on a mixed sample) are retained solely for continuity; unlike that input-energy selector, all 25 dense binary64 decoders, all Theorem~3 sparse arms, and \textsc{BFP-i16} obey exact Proposition~6 dyadic homogeneity.
+
+\begin{center}\scriptsize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lp{4.35in}}\toprule
 Reproduction entry&Scope\\\midrule
-\texttt{bench\_v57.c}&25 binary64 arms, \textsc{Dual/Quad-QPT}, \textsc{BFP-i16}/\textsc{Nib17} ($L{\le}256$), 2D-SIMD TBCC, \texttt{FE\_UPWARD} Forney, SLVD\\
-\texttt{run\_v57\_experiments.py}&3-process 25-method+\textsc{BFP-i16}, $L{=}256$, $2^{\pm830}/10^{\pm250}$, SNR/McNemar, TBCC, \texttt{ext}, \texttt{v61}\\
-\texttt{gen\_tables\_and\_figs\_v57.py}&Bonferroni bootstrap, main Tables II--V, Figs. 3--4 and supplement tables\\
-\texttt{margin.ps1}, \texttt{forest.py}&Second-match and structural audits\\\bottomrule
+\texttt{bench\_v57.c}&25 dense binary64 arms, \textsc{Dual/Quad-QPT}, Thm.~3 AVX2 \textsc{SpQPT}/\textsc{SpNib17}, \textsc{BFP-i16} ($L{\le}256$), TBCC, \texttt{FE\_UPWARD} Forney, SLVD\\
+\texttt{run\_v57\_experiments.py}&3-process 25-method+\textsc{BFP-i16}, $L{=}256$, $2^{\pm830}/10^{\pm250}$, SNR/McNemar, TBCC, \texttt{ext}, \texttt{v61}, \texttt{v63} (sparse/val/SLVD-256/iso-UER)\\
+\texttt{gen\_tables\_and\_figs\_v57.py}&Bonferroni bootstrap, main Tables II--VI, Figs. 3--4 and supplement tables\\
+\texttt{oracle\_v63.py}, \texttt{margin.ps1}, \texttt{forest.py}&233,664-check poisoned-byte Theorem~3 oracle, second-match, and 10,000-forest structural audits\\\bottomrule
 \end{tabular}
 \end{center}
 
-\smallskip\noindent\textbf{Pooled vs.\ word-median 64-state summary (rank~32, $L=126$ and flagless $L=256$).} The paired CIs in Section~VII concern the word-median p99 column below (suppressing single-call OS interrupts via each word's median across 12 randomized same-session calls):
-
-\begin{center}\footnotesize\renewcommand{\arraystretch}{0.88}
+\begin{table}[!ht]\centering\caption{Pooled vs.\ word-median 64-state summary (rank~32, $L=126$ and flagless $L=256$; 12 randomized same-session calls/word).}\label{tab:sum64}\footnotesize\renewcommand{\arraystretch}{0.88}
 \begin{tabular}{lrrrr}\toprule
 64 states, $L=126$, rank 32&Median (\us)&Pooled p99 (\us)&Word-med.\ p99 (\us)&Word-med.\ max (\us)\\\midrule
 A* &10.3&373.7&340.20&906.4\\
@@ -204,5 +229,5 @@ SB-Idx-255-QPT (3062~B) &14.4&48.6&38.48&56.8\\
 \textbf{Flagless $L{=}256$: FXP-SB-Post-QPT (322.7~KiB)} &43.0&106.9&66.29&107.8\\
 \textbf{Flagless $L{=}256$: FXP-SB-Post-Nib17 (205.2~KiB)} &47.0&125.5&79.23&151.5\\\bottomrule
 \end{tabular}
-\end{center}
+\end{table}
 \end{document}

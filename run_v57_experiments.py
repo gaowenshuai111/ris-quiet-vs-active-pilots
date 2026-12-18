@@ -788,6 +788,195 @@ def run_v61_innovations():
                         ch_N=N_ch, ch_names=ch_names, ch_counts=np.array(ch_counts, dtype=np.int64))
     print(f'[V61 Innovations] Saved v61_innovations.npz in {time.time() - t0:.1f}s!', flush=True)
 
+def run_v63_sparse():
+    assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
+    t0 = time.time()
+    print('[V63 Sparse] Starting unified Dual-Mask Sparse-Butterfly QPT, held-out validation, SLVD-256 & Iso-UER audit...', flush=True)
+    arm_labels = [
+        'A*-FP-QPT (dense)', 'A*-FP-SpQPT',
+        'SB-Jump-QPT (dense)', 'SB-Jump-SpQPT',
+        'SB-Post-255-QPT (dense)', 'SB-Post-255-SpQPT',
+        'SB-Post-SpQPT P512-C', 'SB-Post-SpQPT P512-MR',
+        'FXP-SB-Post-QPT (dense)', 'FXP-SB-Post-SpQPT',
+        'FXP-SB-Post-Nib17 (dense)', 'FXP-SB-Post-SpNib17',
+    ]
+    def make_arms(pcap):
+        return [
+            (0, pcap, 0), (1, pcap, 0),
+            (2, pcap, 0), (3, pcap, 0),
+            (4, pcap, 0), (5, pcap, 0),
+            (5, 512,  1), (5, 512,  0),
+            (6, pcap, 0), (8, pcap, 0),
+            (7, pcap, 0), (9, pcap, 0),
+        ]
+    def load_sp(dll_name):
+        fn = c.CDLL('./' + dll_name).go63_sparse
+        fn.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
+        fn.restype = None
+        return fn
+    def run_suite(tag_name, Lx, dll_tag, rank, n_words, seed, pcap, n_sweeps=5):
+        fn_w = load_sp(f'w57_{dll_tag}.dll')
+        fn_z = load_sp(f'z57_{dll_tag}.dll')
+        Hx = make_H(6, Lx, 16)
+        sigma = np.random.default_rng(seed + 100).choice([0.85, 1.0, 1.15], (n_words, 1))
+        yx, _ = sim(seed, sigma, 6, Lx, n=n_words, r=16)
+        arms = make_arms(pcap)
+        n_a = len(arms)
+        meta = np.zeros((n_a, 7), dtype=np.float64)
+        ref_f64 = ref_fxp = None
+        for ai, (mode, pc, pm) in enumerate(arms):
+            out = np.zeros((n_words, Lx), dtype=np.uint8)
+            co = np.zeros(n_words, dtype=np.float64)
+            st = np.zeros(n_words + 7, dtype=np.float64)
+            fn_z(yx.ctypes.data, Hx.ctypes.data, mode, n_words, rank, pc, pm, out.ctypes.data, co.ctypes.data, st.ctypes.data)
+            if mode < 6:
+                if ref_f64 is None: ref_f64 = (out.copy(), co.copy())
+                else: assert np.array_equal(out, ref_f64[0]) and np.array_equal(co, ref_f64[1]), (tag_name, arm_labels[ai])
+            else:
+                if ref_fxp is None: ref_fxp = (out.copy(), co.copy())
+                else: assert np.array_equal(out, ref_fxp[0]) and np.array_equal(co, ref_fxp[1]), (tag_name, arm_labels[ai])
+            meta[ai] = st[n_words:n_words+7]
+        # Interleaved randomized sweeps (1 warmup + n_sweeps timed)
+        rng = np.random.default_rng(seed + 999)
+        ts = np.zeros((n_sweeps, n_a, n_words), dtype=np.float64)
+        for sw in range(-1, n_sweeps):
+            for ai in rng.permutation(n_a):
+                mode, pc, pm = arms[int(ai)]
+                out = np.zeros((n_words, Lx), dtype=np.uint8)
+                co = np.zeros(n_words, dtype=np.float64)
+                st = np.zeros(n_words + 7, dtype=np.float64)
+                fn_w(yx.ctypes.data, Hx.ctypes.data, mode, n_words, rank, pc, pm, out.ctypes.data, co.ctypes.data, st.ctypes.data)
+                if sw >= 0: ts[sw, int(ai)] = st[:n_words]
+        wm = np.median(ts, axis=0) # [n_a, n_words]
+        print(f'  [{tag_name}: L={Lx} r={rank} N={n_words} P={pcap} — 100% BIT-EXACT]', flush=True)
+        for ai, lbl in enumerate(arm_labels):
+            m = meta[ai]
+            print(f'    {lbl:26s}: Med={np.median(wm[ai]):6.2f} WM-p99={np.percentile(wm[ai],99):6.2f} Max={wm[ai].max():6.1f} '
+                  f'KiB={m[0]:5.1f} Nd={int(m[1]):4d} Ed={int(m[2]):6d} A={m[3]:4.1f}% L={m[4]:4.1f}% Sk={int(m[5])}/{int(m[6])}', flush=True)
+        return wm, meta
+
+    # 1. Main populations (L=126 r=16, L=126 r=32, L=256 r=32) + fresh 4096-word held-out validation (L=126 & L=256)
+    wm_m126_16, meta_m126_16 = run_suite('Main-126-r16', 126, '6',   16, 2048, 509006, 1856, 5)
+    wm_m126_32, meta_m126_32 = run_suite('Main-126-r32', 126, '6',   32, 2048, 509006, 1856, 5)
+    wm_m256_32, meta_m256_32 = run_suite('Main-256-r32', 256, '256', 32, 2048, 540256, 2560, 5)
+    wm_v126_32, meta_v126_32 = run_suite('Val-126-r32',  126, '6',   32, 4096, 630126, 1856, 5)
+    wm_v256_32, meta_v256_32 = run_suite('Val-256-r32',  256, '256', 32, 4096, 630256, 2560, 5)
+
+    # 2. Exactness on 2^-10-rounded inputs (512 words x 2 lengths x 2 ranks) + dyadic 2^+/-830 homogeneity!
+    for Lx, dll_tag, pcap in [(126, '6', 1856), (256, '256', 2560)]:
+        fn_w = load_sp(f'w57_{dll_tag}.dll')
+        Hx = make_H(6, Lx, 16)
+        sig = np.random.default_rng(630900 + Lx).choice([0.85, 1.0, 1.15], (512, 1))
+        yx, _ = sim(630800 + Lx, sig, 6, Lx, n=512, r=16)
+        yq = np.ascontiguousarray(np.rint(yx * 1024.0) / 1024.0)
+        for rk in (16, 32):
+            o0 = np.zeros((512, Lx), dtype=np.uint8); c0 = np.zeros(512); s0 = np.zeros(512 + 7)
+            fn_w(yq.ctypes.data, Hx.ctypes.data, 0, 512, rk, pcap, 0, o0.ctypes.data, c0.ctypes.data, s0.ctypes.data)
+            for md, pc in [(1, pcap), (3, pcap), (5, pcap), (5, 512)]:
+                o1 = np.zeros((512, Lx), dtype=np.uint8); c1 = np.zeros(512); s1 = np.zeros(512 + 7)
+                fn_w(yq.ctypes.data, Hx.ctypes.data, md, 512, rk, pc, 0, o1.ctypes.data, c1.ctypes.data, s1.ctypes.data)
+                assert np.array_equal(c0, c1), ('Rounded cost mismatch', Lx, rk, md, pc)
+        # Dyadic 2^+/-830 exact homogeneity check on 256 words (f64 sparse & FXP sparse Nib17)
+        y256 = np.ascontiguousarray(yx[:256])
+        for md in (1, 5, 8, 9):
+            ob = np.zeros((256, Lx), dtype=np.uint8); cb = np.zeros(256); sb = np.zeros(256 + 7)
+            fn_w(y256.ctypes.data, Hx.ctypes.data, md, 256, 32, pcap, 0, ob.ctypes.data, cb.ctypes.data, sb.ctypes.data)
+            for p2 in (-830, 830):
+                alpha = float(np.ldexp(1.0, p2))
+                ys = np.ascontiguousarray(y256 * alpha)
+                os_ = np.zeros((256, Lx), dtype=np.uint8); cs_ = np.zeros(256); ss_ = np.zeros(256 + 7)
+                fn_w(ys.ctypes.data, Hx.ctypes.data, md, 256, 32, pcap, 0, os_.ctypes.data, cs_.ctypes.data, ss_.ctypes.data)
+                assert np.array_equal(ob, os_), ('Dyadic word mismatch', Lx, md, p2)
+                fin = np.isfinite(cb) & (cb > 0.0)
+                rel = np.max(np.abs(cs_[fin] / alpha - cb[fin]) / cb[fin]) if fin.any() else 0.0
+                assert rel == 0.0, ('Dyadic cost mismatch', Lx, md, p2, rel)
+    print('  [Verified] Sparse 2^-10-rounded exactness (2048 word-rank cases) + exact 0.0 dyadic 2^+/-830 homogeneity!', flush=True)
+
+    # 3. Same-depth 8192-word/SNR External SLVD-256 vs Dense Post vs Sparse Post vs FXP-SpNib17 (3 interleaved sweeps!)
+    L = 126; R_eff = 104.0 / 252.0; H = make_H(6, L, 16)
+    dll6 = c.CDLL('./w57_6.dll')
+    fn_sp6 = load_sp('w57_6.dll')
+    fn_slvd = dll6.go59_slvd_list
+    fn_slvd.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p]
+    fn_slvd.restype = None
+    slvd_snrs = np.array([1.5, 2.0, 2.5])
+    N_ext = 8192
+    # 4 arms: 0=SLVD-256, 1=Dense Post, 2=Sparse Post, 3=FXP-SpNib17
+    slvd256_wm = np.zeros((3, 4, N_ext), dtype=np.float64)
+    slvd256_fu = np.zeros((3, 4, 2), dtype=np.int64)
+    rng_s = np.random.default_rng(6399)
+    for si, eb in enumerate(slvd_snrs):
+        sig = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (eb / 10.0))))
+        ye, ue = sim(690000 + si * 1000, sig, 6, L, n=N_ext, r=16)
+        ts = np.zeros((3, 4, N_ext), dtype=np.float64)
+        for sw in range(-1, 3):
+            for ai in rng_s.permutation(4):
+                ai = int(ai)
+                o = np.zeros((N_ext, L), dtype=np.uint8); co = np.zeros(N_ext)
+                if ai == 0:
+                    pops = np.zeros(N_ext, dtype=np.int32); tm = np.zeros(N_ext)
+                    fn_slvd(ye.ctypes.data, H.ctypes.data, N_ext, 256, o.ctypes.data, co.ctypes.data, pops.ctypes.data, tm.ctypes.data)
+                    if sw == 0:
+                        ok = (pops > 0) & (pops <= 256); eq = (o == ue).all(1)
+                        slvd256_fu[si, 0] = [int((~(ok & eq)).sum()), int((ok & ~eq).sum())]
+                    if sw >= 0: ts[sw, 0] = tm
+                else:
+                    md = {1: 4, 2: 5, 3: 9}[ai]
+                    st = np.zeros(N_ext + 7)
+                    fn_sp6(ye.ctypes.data, H.ctypes.data, md, N_ext, 32, 1856, 0, o.ctypes.data, co.ctypes.data, st.ctypes.data)
+                    if sw == 0:
+                        ok = np.isfinite(co); eq = (o == ue).all(1)
+                        slvd256_fu[si, ai] = [int((~(ok & eq)).sum()), int((ok & ~eq).sum())]
+                    if sw >= 0: ts[sw, ai] = st[:N_ext]
+        slvd256_wm[si] = np.median(ts, axis=0)
+        print(f'  [Same-depth 8192w {eb:.1f}dB] SLVD-256: {slvd256_fu[si,0,0]}/{slvd256_fu[si,0,1]} ({np.percentile(slvd256_wm[si,0],99):.2f}us) | '
+              f'Dense: {slvd256_fu[si,1,0]}/{slvd256_fu[si,1,1]} ({np.percentile(slvd256_wm[si,1],99):.2f}us) | '
+              f'Sparse: {slvd256_fu[si,2,0]}/{slvd256_fu[si,2,1]} ({np.percentile(slvd256_wm[si,2],99):.2f}us) | '
+              f'FXP-SpNib: {slvd256_fu[si,3,0]}/{slvd256_fu[si,3,1]} ({np.percentile(slvd256_wm[si,3],99):.2f}us)', flush=True)
+
+    # 4. Iso-UER Matched FER audit for Prop. 9 Quotient-16 vs Supercode at 1.0 dB and 1.5 dB (N=16,384)
+    snr_d = np.load(out_data_path('v57_snr_sweep.npz'))
+    iso_res = np.zeros((2, 6), dtype=np.float64) # [1.0/1.5 dB, (sc_uer, sc_fer, q16_matched_uer, q16_matched_fer, q16_tau, fer_saved)]
+    f_exact = dll6.go59_forney
+    f_exact.argtypes = [c.c_void_p, c.c_void_p, c.c_double, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
+    f_exact.restype = None
+    go_w = load_go('w57_6.dll')
+    for si, (eb, sd_i, tau_sc_ref) in enumerate([(1.0, 650000, 8.09), (1.5, 651000, 8.09)]):
+        sig = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (eb / 10.0))))
+        yy, uu = sim(sd_i, sig, 6, L, n=16384, r=16)
+        oo, cc, _ = call_go(go_w, H, 21, yy, 32, L)
+        ok = np.isfinite(cc); eq = (oo == uu).all(1); fb = ok & (cc > 0.0)
+        yf = np.ascontiguousarray(yy[fb]); cf = cc[fb]; nf = len(yf)
+        s0 = np.zeros(nf); q0 = np.zeros(nf); tt = np.zeros(2)
+        f_exact(yf.ctypes.data, H.ctypes.data, sig, nf, s0.ctypes.data, q0.ctypes.data, tt.ctypes.data)
+        eta_sc = s0 + cf / (sig * sig); eta_q = q0 + cf / (sig * sig)
+        s_all = np.full(len(yy), -1e9); q_all = np.full(len(yy), -1e9)
+        s_all[fb] = eta_sc; q_all[fb] = eta_q
+        acc_sc = ok & ((cc == 0.0) | (s_all <= tau_sc_ref))
+        sc_uer = int((acc_sc & ~eq).sum()); sc_fer = int((~(acc_sc & eq)).sum())
+        # Find tightest Q16 threshold achieving UER <= sc_uer (maximizing accepted correct frames!)
+        wrong_q = np.sort(q_all[fb & ~eq])
+        # Allowing at most sc_uer wrong fallbacks (plus 0 wrong Tier-0):
+        t0_uer = int((ok & (cc == 0.0) & ~eq).sum())
+        allow = sc_uer - t0_uer
+        tau_iso = float(wrong_q[allow] - 1e-9) if allow < len(wrong_q) else 1e9
+        acc_q = ok & ((cc == 0.0) | (q_all <= tau_iso))
+        q_uer = int((acc_q & ~eq).sum()); q_fer = int((~(acc_q & eq)).sum())
+        iso_res[si] = [sc_uer, sc_fer, q_uer, q_fer, tau_iso, sc_fer - q_fer]
+        print(f'  [Iso-UER {eb:.1f} dB] SC(tau={tau_sc_ref}): UER={sc_uer} FER={sc_fer} | '
+              f'Q16(tau={tau_iso:.2f}): UER={q_uer} FER={q_fer} (saves {sc_fer - q_fer} false erasures!)', flush=True)
+
+    np.savez_compressed(out_data_path('v63_sparse.npz'),
+                        arm_labels=arm_labels,
+                        wm_m126_16=wm_m126_16, meta_m126_16=meta_m126_16,
+                        wm_m126_32=wm_m126_32, meta_m126_32=meta_m126_32,
+                        wm_m256_32=wm_m256_32, meta_m256_32=meta_m256_32,
+                        wm_v126_32=wm_v126_32, meta_v126_32=meta_v126_32,
+                        wm_v256_32=wm_v256_32, meta_v256_32=meta_v256_32,
+                        slvd_snrs=slvd_snrs, slvd256_wm=slvd256_wm, slvd256_fu=slvd256_fu,
+                        iso_res=iso_res)
+    print(f'[V63 Sparse] Saved v63_sparse.npz in {time.time() - t0:.1f}s!', flush=True)
+
 if __name__ == '__main__':
     cmd = sys.argv[1]
     if cmd == 'all':
@@ -799,6 +988,7 @@ if __name__ == '__main__':
         subprocess.check_call([sys.executable, __file__, 'tbcc'])
         subprocess.check_call([sys.executable, __file__, 'ext'])
         subprocess.check_call([sys.executable, __file__, 'v61'])
+        subprocess.check_call([sys.executable, __file__, 'v63'])
     elif cmd == 'main':
         run_rep_main(int(sys.argv[2]))
     elif cmd == 'fxp':
@@ -813,3 +1003,5 @@ if __name__ == '__main__':
         run_forney_ext()
     elif cmd in ('v60', 'v61'):
         run_v61_innovations()
+    elif cmd == 'v63':
+        run_v63_sparse()
