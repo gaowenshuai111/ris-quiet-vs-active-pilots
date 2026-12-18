@@ -1,11 +1,12 @@
-// Rev57 Unified Standalone-Frame Decoder Suite (IEEE TCOM Submission Build)
-// Key upgrades over Rev56:
-//   1. Exact sparse-edge active-butterfly Dual-QPT-16x2 kernel + tail-cone restriction (bit-exact algebraic identity)
+// Rev59 Unified Standalone-Frame Decoder Suite (IEEE TCOM Submission Build)
+// Key components:
+//   1. 100% branchless AVX2 butterfly Dual-QPT-16x2 kernel + tail-cone restriction (Theorem 2)
 //   2. Exact 1-step odd-stage lower bound (lb_dual_s2) for BOTH A*-FP-QPT and Heap-Free QPT-Ordered Root Seed Dispatch
-//   3. Unified Tier-2 edge budget (E2 shared across index construction + Tier-2 search with Prop. 2 rollback)
+//   3. Unified Tier-2 edge budget (E2 = 4L shared across index build + Tier-2 search with Prop. 2 rollback)
 //      applied symmetrically across SB-Jump-QPT, SB-Idx-50/255-QPT, SB-Post-255-QPT, and FXP-SB-Post-QPT
-//   4. 7-bit signed LLR ([-63, +63], 127 levels) zero-FP int16 L1D-resident decoder (40.4 KiB)
-//   5. Exact paired McNemar non-inferiority & exact Supercode/Quotient Bayes-Forney posterior certificate support
+//   4. 7-bit signed LLR ([-63, +63], 127 levels, Q4.4 gain 16) zero-FP int16 L1D-resident decoder (40.4 KiB)
+//   5. Exact paired McNemar non-inferiority, C Jacobian Log-MAP Prop. 9 Forney certificates (go59_forney),
+//      exact L_list-capped SLVD external reference (go59_slvd_list), and zero-tail TBCC front-end (go57_tbcc)
 #ifndef E2_BUDGET
 #define E2_BUDGET (4 * T)
 #endif
@@ -3984,6 +3985,162 @@ __declspec(dllexport) void go57_tbcc(const double* z, const tag* h, int n, int r
  out_stats[1] = failed ? (t_scan / failed) : 0.0;
  out_stats[2] = failed ? ((double)tot_surv / failed) : 0.0;
  out_stats[3] = (double)wava_pass / n;
+}
+
+// =========================================================================
+// 3C. EXACT C JACOBIAN LOG-MAP FOR PROPOSITION 9 (SUPERCODE & QUOTIENT-16)
+//     + EXACT L_list-CAPPED SERIAL LIST VITERBI EXTERNAL REFERENCE
+// =========================================================================
+static int lm59_ready = 0;
+static double S0_59[64][2], S1_59[64][2];
+static void init_lm59(void){
+ if(lm59_ready) return;
+ for(int q = 0; q < 64; q++){
+  for(int b = 0; b < 2; b++){
+   int reg = q | (b << 6);
+   S0_59[q][b] = (__builtin_parity(reg & 0133) & 1) ? -1.0 : 1.0;
+   S1_59[q][b] = (__builtin_parity(reg & 0171) & 1) ? -1.0 : 1.0;
+  }
+ }
+ lm59_ready = 1;
+}
+
+static inline double jac_max59(double a, double b){
+ if(a < b){ double tmp = a; a = b; b = tmp; }
+ if(!isfinite(a)) return -INFINITY;
+ double d = a - b;
+ return (d < 36.0) ? (a + log1p(exp(-d))) : a;
+}
+
+static double logmap_supercode_59(const double* y, double inv_s2){
+ double lA[2][64], mA[2][64];
+ double *lc = lA[0], *ln = lA[1], *mc = mA[0], *mn = mA[1];
+ for(int q = 0; q < 64; q++){ lc[q] = -INFINITY; mc[q] = -INFINITY; }
+ lc[0] = 0.0; mc[0] = 0.0;
+ for(int t = 0; t < T; t++){
+  double y0 = y[2*t] * inv_s2, y1 = y[2*t+1] * inv_s2;
+  int qmax = (t >= T - MEM) ? (1 << (T - 1 - t)) : 64;
+  for(int q = 0; q < qmax; q++){
+   int p0 = 2 * (q & 31), p1 = p0 + 1, bit = q >> 5;
+   double w0 = y0 * S0_59[p0][bit] + y1 * S1_59[p0][bit];
+   double w1 = y0 * S0_59[p1][bit] + y1 * S1_59[p1][bit];
+   ln[q] = jac_max59(lc[p0] + w0, lc[p1] + w1);
+   double v0 = mc[p0] + w0, v1 = mc[p1] + w1;
+   mn[q] = (v0 > v1) ? v0 : v1;
+  }
+  for(int q = qmax; q < 64; q++){ ln[q] = -INFINITY; mn[q] = -INFINITY; }
+  double* tmp = lc; lc = ln; ln = tmp;
+  tmp = mc; mc = mn; mn = tmp;
+ }
+ return lc[0] - mc[0];
+}
+
+static double logmap_quot16_59(const double* y, const tag* h, double inv_s2){
+ double lA[2][64][16], mA[2][64];
+ double (*lc)[16] = lA[0], (*ln)[16] = lA[1];
+ double *mc = mA[0], *mn = mA[1];
+ for(int q = 0; q < 64; q++){
+  mc[q] = -INFINITY;
+  for(int g = 0; g < 16; g++) lc[q][g] = -INFINITY;
+ }
+ lc[0][0] = 0.0; mc[0] = 0.0;
+ for(int t = 0; t < T; t++){
+  double y0 = y[2*t] * inv_s2, y1 = y[2*t+1] * inv_s2;
+  int ht = h[t] & 15;
+  int qmax = (t >= T - MEM) ? (1 << (T - 1 - t)) : 64;
+  for(int q = 0; q < qmax; q++){
+   int p0 = 2 * (q & 31), p1 = p0 + 1, bit = q >> 5;
+   double w0 = y0 * S0_59[p0][bit] + y1 * S1_59[p0][bit];
+   double w1 = y0 * S0_59[p1][bit] + y1 * S1_59[p1][bit];
+   int xh = bit ? ht : 0;
+   const double* lp0 = lc[p0];
+   const double* lp1 = lc[p1];
+   double* ldst = ln[q];
+   for(int g = 0; g < 16; g++){
+    ldst[g ^ xh] = jac_max59(lp0[g] + w0, lp1[g] + w1);
+   }
+   double v0 = mc[p0] + w0, v1 = mc[p1] + w1;
+   mn[q] = (v0 > v1) ? v0 : v1;
+  }
+  for(int q = qmax; q < 64; q++){
+   mn[q] = -INFINITY;
+   for(int g = 0; g < 16; g++) ln[q][g] = -INFINITY;
+  }
+  double (*lt)[16] = lc; lc = ln; ln = lt;
+  double* mt = mc; mc = mn; mn = mt;
+ }
+ return lc[0][h[T] & 15] - mc[0];
+}
+
+__declspec(dllexport) void go59_forney(const double* z, const tag* h, double sigma, int n, double* out_sc, double* out_q16, double* out_times){
+ init_lm59();
+ double inv_s2 = 1.0 / (sigma * sigma);
+ LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f);
+ double tsc = 0.0, tq16 = 0.0;
+ for(int w = 0; w < n; w++){
+  const double* yw = z + w * 2 * T;
+  QueryPerformanceCounter(&a);
+  out_sc[w] = logmap_supercode_59(yw, inv_s2);
+  QueryPerformanceCounter(&b);
+  tsc += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+  QueryPerformanceCounter(&a);
+  out_q16[w] = logmap_quot16_59(yw, h, inv_s2);
+  QueryPerformanceCounter(&b);
+  tq16 += (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+ }
+ out_times[0] = tsc / n;
+ out_times[1] = tq16 / n;
+}
+
+__declspec(dllexport) void go59_slvd_list(const double* z, const tag* h, int n, int max_list, byte* out, double* cost, int* pops_used, double* times){
+ LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f);
+ for(int w = 0; w < n; w++){
+  byte* uw = out + w * T;
+  double cw = INFINITY;
+  int found_rank = 0;
+  QueryPerformanceCounter(&a);
+  DataBase d; fast_base(z + w * 2 * T, h, &d, uw);
+  if(!d.syn){
+   cw = 0.0; found_rank = 1;
+  }else{
+   int size = 256, hn = 1;
+   AStarItem* hp = (AStarItem*)malloc(sizeof(*hp) * (size_t)size);
+   if(!hp) abort();
+   AStarItem init_it = {0}; init_it.t = T - 1; init_it.q = 0; init_it.v = d.syn;
+   hp[0] = init_it;
+   int popped = 0;
+   while(hn && popped < max_list){
+    AStarItem p = hp[0], r = hp[--hn]; int i = 0;
+    while(i*2+1 < hn){ int j = i*2+1; if(j+1 < hn && hp[j+1].c < hp[j].c) j++; if(hp[j].c >= r.c) break; hp[i] = hp[j]; i = j; }
+    hp[i] = r;
+    popped++;
+    if(!p.v){
+     cw = p.c; found_rank = popped;
+     int q = 0;
+     for(int k = T - 1; k >= 0; k--){ uw[k] = (byte)(q >> (MEM - 1)); q = d.tr[k][q] ^ (int)((p.bm[k>>6] >> (k&63)) & 1); }
+     break;
+    }
+    if(popped == max_list) break;
+    int q = p.q, t = p.t;
+    for(; t >= MEM; --t){
+     double g = d.g[t][q];
+     if(isfinite(g)){
+      double c = p.c + g;
+      if(hn == size){ size *= 2; hp = (AStarItem*)realloc(hp, sizeof(*hp) * (size_t)size); if(!hp) abort(); }
+      AStarItem ni = p; ni.c = c; ni.bm[t>>6] |= 1ull << (t&63); ni.t = t - 1; ni.q = d.tr[t][q] ^ 1; ni.v = p.v ^ d.dt[t][q];
+      int j = hn++; while(j && c < hp[(j-1)/2].c){ hp[j] = hp[(j-1)/2]; j = (j-1)/2; }
+      hp[j] = ni;
+     }
+     q = d.tr[t][q];
+    }
+   }
+   free(hp);
+  }
+  QueryPerformanceCounter(&b);
+  cost[w] = cw;
+  pops_used[w] = found_rank;
+  times[w] = (double)(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart;
+ }
 }
 #endif
 

@@ -36,6 +36,8 @@ MAIN_ORDER = [0, 2, 3, 4, 5, 12, 13, 14, 16, 18, 19, 20, 21]
 def data_path(fn):
     return fn if Path(fn).exists() else str(Path('data') / fn)
 
+OUT_DIR = Path('paper') if Path('paper').is_dir() else Path('.')
+
 D = {}
 for m in (2, 3, 6):
     for r in (16, 32):
@@ -75,12 +77,13 @@ for r in (16, 32):
     FXP[r] = dict(wm=fwm, pooled=fp, meas=fm, g=int(fg.sum()), w=int(fw.sum()))
 
 def tab(file, cols, header, rows):
-    Path(file + '.tex').write_text(
-        '\\begin{tabular}{' + cols + '}\\toprule\n'
-        + header + r'\\\midrule' + '\n'
-        + '\n'.join(' & '.join(map(str, row)) + r'\\' for row in rows)
-        + '\n\\bottomrule\\end{tabular}\n'
-    )
+    with open(OUT_DIR / (file + '.tex'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(
+            '\\begin{tabular}{' + cols + '}\\toprule\n'
+            + header + r'\\\midrule' + '\n'
+            + '\n'.join(' & '.join(map(str, row)) + r'\\' for row in rows)
+            + '\n\\bottomrule\\end{tabular}\n'
+        )
 
 def fmt_lbl(i):
     lbl = LABELS[i]
@@ -314,6 +317,23 @@ if tbcc_p.exists():
     for db, row in zip(tb['ebn0_db'], tb['stats']):
         print(f'  {db:3.1f} dB: WAVA_T0={row[0]:.2f} us (pass={100*row[3]:.2f}%), 64-wrap_scan={row[1]:.1f} us, surv_wraps={row[2]:.2f}/64 ({100*(1-row[2]/64):.1f}% pruned)')
 
+ext_p = Path(data_path('v59_forney_ext.npz'))
+if ext_p.exists():
+    ex = np.load(str(ext_p))
+    fus = ex['forney_us']
+    print(f'\n=== PROP. 9 C TIMING & MISMATCH + EXTERNAL L_list-SLVD AUDIT ===')
+    print(f'  C single-call fallback latency: Supercode={fus[0]:.1f} us, Quotient-16={fus[1]:.1f} us')
+    for si, eb in enumerate((1.5, 2.5)):
+        print(f'  Mismatch @ {eb:.1f} dB:')
+        for mi, ddb in enumerate(ex['mismatch_db']):
+            r_m = ex['mismatch_res'][si, mi]
+            print(f'    err={ddb:+.1f} dB: SC FER={r_m[0]:4d} UER={r_m[1]:2d} | Q16 FER={r_m[2]:4d} UER={r_m[3]:2d}')
+    for si, eb in enumerate(ex['slvd_snrs']):
+        c_ = ex['slvd_counts'][si]; l_ = ex['slvd_lat'][si]
+        print(f'  Ext SLVD @ {eb:.1f} dB (N=8192): FER(L16/32/64/128/256|R32)={c_[0,0]}/{c_[1,0]}/{c_[2,0]}/{c_[3,0]}/{c_[4,0]}|{c_[5,0]} '
+              f'UER={c_[0,1]}/{c_[1,1]}/{c_[2,1]}/{c_[3,1]}/{c_[4,1]}|{c_[5,1]} '
+              f'p99(L32/64/128|QPT)={l_[0,1]:.1f}/{l_[1,1]:.1f}/{l_[2,1]:.1f}|{l_[3,1]:.1f} us')
+
 # Matplotlib IEEE figures
 plt.rcParams.update({
     'font.family': 'serif',
@@ -355,8 +375,9 @@ ax.set_ylabel(r'Tail probability $\Pr(T > t)$')
 ax.grid(True, which='major', linestyle='--', linewidth=0.4, alpha=0.45)
 ax.legend(loc='upper right', ncol=2, frameon=True, framealpha=0.94, edgecolor='#cccccc', handlelength=1.45, columnspacing=0.5, fontsize=5.6)
 fig.tight_layout(pad=0.30)
-fig.savefig('latency_ccdf.pdf', bbox_inches='tight')
-fig.savefig('latency_ccdf.png', dpi=200, bbox_inches='tight')
+fig.savefig(OUT_DIR / 'latency_ccdf.pdf', bbox_inches='tight')
+if OUT_DIR == Path('.'):
+    fig.savefig('latency_ccdf.png', dpi=200, bbox_inches='tight')
 plt.close(fig)
 
 # Figure 4: Two-Panel SNR Sweep (FER/UER incl. 7-bit i16 + Supercode & Quotient-16 Bayes-Forney, & Latency!)
@@ -404,7 +425,8 @@ ax2.legend(loc='upper right', frameon=True, framealpha=0.93, edgecolor='#cccccc'
 ax2.set_title('(b) Rank-32 single-call latency vs. $E_b/N_0$', fontsize=7.8, pad=22)
 
 fig.tight_layout(pad=0.35, w_pad=0.8)
-fig.savefig('fer_uer.pdf', bbox_inches='tight')
-fig.savefig('fer_uer.png', dpi=200, bbox_inches='tight')
+fig.savefig(OUT_DIR / 'fer_uer.pdf', bbox_inches='tight')
+if OUT_DIR == Path('.'):
+    fig.savefig('fer_uer.png', dpi=200, bbox_inches='tight')
 plt.close(fig)
-print('\n[Done] Generated all streamlined Rev58 LaTeX tables and publication figures!')
+print(f'\n[Done] Generated all streamlined Rev59 LaTeX tables and publication figures in {OUT_DIR}!')

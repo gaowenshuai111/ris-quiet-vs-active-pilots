@@ -9,7 +9,7 @@
 \title{Supplementary Material for CRC-Constrained Traceback With Homomorphic Quotient Trellises, Zero-Net-Memory Bounds, and a One-Kibibyte Postorder Index}
 \author{W.~S.~Gao}
 \maketitle
-\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete Rev58 standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2}, zero-FP 7-bit-LLR \texttt{int16} L1D-resident decoder (with explicit \texttt{int16} non-overflow proof), 16-method $L=256$ flagless study, zero-tail TBCC wrap-pruning benchmark (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority tests, and 655,360-word SNR sweep with Proposition~9 exact Supercode and 4-bit Quotient Bayes--Forney certificates. Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
+\noindent\textbf{Reading guide.} Sections~S.IV--S.V document the complete Rev59 standalone-frame 25-method benchmark, Theorem~2 \textsc{Dual-QPT-16$\times$2}, zero-FP 7-bit-LLR \texttt{int16} L1D-resident decoder (with explicit \texttt{int16} non-overflow proof), 16-method $L=256$ flagless study, zero-tail TBCC front-end (\texttt{v57\_tbcc.npz}), paired McNemar non-inferiority tests, 655,360-word SNR sweep with Proposition~9 C timing and $\pm2$~dB mismatch sensitivity, and external $L_{\rm list}$-SLVD comparison (\texttt{v59\_forney\_ext.npz}). Sections~S.I--S.II and S.VI preserve continuity with earlier fixed-depth studies.
 \begin{center}\small
 \begin{tabular}{lll}\toprule
 Main paper&Here&Supporting evidence\\\midrule
@@ -60,7 +60,7 @@ Per process&One warmup sweep followed by four randomized timed sweeps\\
 Population&2048 words per code ($r\in\{16,32\}$) + 2048 words at $L=256$ ($r=32$)\\\bottomrule
 \end{tabular}
 \end{center}
-Each method processes the complete array in fixed word order, with method order reshuffled per sweep. Timing includes forward pass, radius selection, search and output write; input generation, syndrome basis preparation and Python overhead are outside. Fresh best-first heaps start at 64 entries on a failed winner and double as needed; allocation and release are timed. Stack and work instrumentation are compiled into a separate build (\texttt{-DMEASURE}) so timed builds incur zero counter overhead.
+Each method processes the complete array in fixed word order, with method order reshuffled per sweep (Tables~\ref{tab:r16} and \ref{tab:r32} report all 25 arms at ranks 16 and 32). Timing includes forward pass, radius selection, search and output write; input generation, syndrome basis preparation and Python overhead are outside. Fresh best-first heaps start at 64 entries on a failed winner and double as needed; allocation and release are timed. Stack and work instrumentation are compiled into a separate build (\texttt{-DMEASURE}) so timed builds incur zero counter overhead.
 
 \begin{table}[ht]\centering\caption{Rank 16 ($L\in\{122,123,126\}$). Worst-case per-word median time (\us), standalone sampled peak KiB and unified 64-state work counts (max Nodes and max Edge Tests) across all 25 binary64 arms.}\label{tab:r16}\small
 \setlength{\tabcolsep}{4.2pt}\input{detail16}
@@ -74,7 +74,7 @@ Each method processes the complete array in fixed word order, with method order 
 \medskip\noindent\textbf{Competitive-amortized Tier-2 budget ($E_2=4L$) and QPT-ordered root seeds.} Tier~1 ($B_8$, $E_0=256$) resolves 50.7\% of recoverable 64-state rank-32 words without bounds or indexing. Tier~2 enforces a single competitive budget $E_2=4L$ ($504$ edges at $L=126$, $1024$ at $L=256$), split as $E_b=2L$ for index construction (with Proposition~2 rollback if reached) and $E_w=2L+E_b^{\rm rem}$ for Tier-2 search, applied identically across all indexed QPT comparators (\textsc{SB-Jump-QPT} receives the same $4L$ search budget). Upon Tier-3 escalation, surviving unindexed root seeds are sorted in a 512-byte stack array by ascending $f_j=a_j+\mathrm{lb}_{\rm QPT}$, cutting \textsc{SB-Post-255-QPT} max edges to 4636 ($L=126$) and 11,777 ($L=256$)---lowest among all heap-free QPT decoders.
 
 \newpage
-\noindent\textbf{Standalone storage accounting.} Both \texttt{DataBase} and \texttt{DataZNM} share compile-time verified identical sizes (6472, 11,936, 89,840, and 182,536~bytes across 4, 8, 64/$L{=}126$, and 64/$L{=}256$). The active \textsc{SB-Post-255} index is exactly \textbf{1021~bytes ($\le1$~KiB)}, giving $+0.7$~KiB over \textsc{Post-255} (95.7 vs.\ 95.0~KiB). When Tier~3 activates, the isolated \texttt{noinline} frame allocates prefix-skipped stride-2 \texttt{Dual16S2} ($\lceil(L-m-16)/2\rceil\cdot 32S+32$~bytes: 6.5, 13.0, 104.0, and 234.0~KiB at 4, 8, 64/$L{=}126$, and 64/$L{=}256$; \texttt{Single16S2} uses half). In our 7-bit-LLR \texttt{int16} build (\textsc{FXP-SB-Post-QPT}), \texttt{DataFXP56} occupies \textbf{41,384~bytes (40.4~KiB)}---verified at compile time to fit inside a 48-KiB L1D cache---yielding 150.7~KiB Tier-3 peak (354 nodes, 4920 edges).
+\noindent\textbf{Standalone storage accounting.} Both \texttt{DataBase} and \texttt{DataZNM} share compile-time verified identical sizes (6472, 11,936, 89,840, and 182,536~bytes across 4, 8, 64/$L{=}126$, and 64/$L{=}256$). The active \textsc{SB-Post-255} index is exactly \textbf{1021~bytes ($\le1$~KiB)}, giving $+0.7$~KiB over \textsc{Post-255} (95.7 vs.\ 95.0~KiB). When Tier~3 activates, the isolated \texttt{noinline} frame allocates prefix-skipped stride-2 \texttt{Dual16S2} ($\lceil(L-m-16)/2\rceil\cdot 32S+64$~bytes including \texttt{nu\_root[32]} and 32-B-aligned \texttt{delta\_lo}: 6.56, 13.06, 104.06, and 234.06~KiB at 4, 8, 64/$L{=}126$, and 64/$L{=}256$; \texttt{Single16S2} uses half). In our 7-bit-LLR \texttt{int16} build (\textsc{FXP-SB-Post-QPT}), \texttt{DataFXP56} occupies \textbf{41,384~bytes (40.4~KiB)}---verified at compile time to fit inside a 48-KiB L1D cache---yielding 150.7~KiB Tier-3 peak (354 nodes, 4920 edges).
 
 \medskip\noindent\textbf{Paired resampling.} Taking each word's median across twelve calls per arm and drawing 4000 paired bootstrap replicates of 2048 words (seed 507011), comparator minus \textsc{SB-Post-255-QPT}:
 \begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}\sloppy
@@ -90,7 +90,7 @@ Every binary64 arm is verified for bit-exact equality of decoded words, acceptan
 
 \begin{table}[ht]\centering\caption{Correct/wrong deliveries converted to erasures by a strict second-match margin threshold.}\label{tab:mar}\input{mar}\end{table}
 
-\noindent\textbf{7-bit-LLR \texttt{int16} non-overflow bound.} With quantized inputs $|y|\le63$, branch metrics lie in $[-126,+126]$ (width~252). Because any two reachable 64-state ($m=6$) nodes share a common ancestor 6~stages earlier, the live path-metric spread never exceeds $6\times252=1512$. Subtracting $D_t(0)$ from live states ($<20{,}000$) every 32~stages bounds every live path metric and ACS candidate within $[-5544,+5544]$ ($1512+32\times126=5544\ll20{,}000$), keeps unreachable sentinels within $\mathrm{INF16}\pm126\in[27{,}874,28{,}126]\subset(20{,}000,32{,}767)$, and bounds every losing gap by $|l-r|\le1512+252=1764$; hence signed \texttt{int16} ACS never saturates or wraps.
+\noindent\textbf{7-bit-LLR \texttt{int16} quantization and non-overflow bound.} Inputs are quantized via $q=\operatorname{clip}_{[-63,63]}(\operatorname{round}(16y))$ (step $1/16$, clipping at $\pm3.9375$, assuming AGC-normalized unit-amplitude BPSK). With $|q|\le63$, branch metrics lie in $[-126,+126]$ (width~252). Because any two reachable 64-state ($m=6$) nodes share a common ancestor 6~stages earlier, the live path-metric spread never exceeds $6\times252=1512$. Subtracting $D_t(0)$ from live states ($<20{,}000$) every 32~stages bounds every live path metric and ACS candidate within $[-5544,+5544]$ ($1512+32\times126=5544\ll20{,}000$), keeps unreachable sentinels within $\mathrm{INF16}\pm126\in[27{,}874,28{,}126]\subset(20{,}000,32{,}767)$, and bounds every losing gap by $|l-r|\le1512+252=1764$; hence signed \texttt{int16} ACS never saturates or wraps.
 
 \medskip\noindent\textbf{SNR sweep, McNemar non-inferiority, and UER certificates.} Using \texttt{run\_v57\_experiments.py} on the 64-state $L=126$ code ($R_{\rm eff}=104/252=0.4127$), we sweep true $E_b/N_0\in\{1.0,1.5,\dots,4.5\}$~dB across 655,360 paired Gaussian realizations. Table~\ref{tab:mcn} reports paired discordant counts ($n_{01}$: binary64 succeeded, 7-bit-LLR \texttt{int16} failed; $n_{10}$: vice versa), exact two-sided McNemar $p$-values, one-sided 95\% non-inferiority upper bounds on $\Delta\mathrm{FER}=\mathrm{FER}_{\rm i16}-\mathrm{FER}_{\rm f64}$ (exact Clopper--Pearson $-\ln(0.05)/N$ when $n_{01}=n_{10}=0$: $+2.29\times10^{-5}$ per 131,072-word point and $+7.62\times10^{-6}$ pooled across 393,216 words at $\ge3.5$~dB), and side-by-side FER/UER counts for Proposition~9 Supercode ($\eta_{\rm conv}\le8.09$) and 4-bit Quotient ($\eta_{\pi_1}\le5.32$) certificates. Latency in Fig.~4(b) averages three randomized sweeps over the first 4096 words/SNR at rank~32.
 
@@ -107,14 +107,38 @@ Pooled & 655,360 & 4045 & 4001 & $(85,129)$ & 0.003 & $-3.04\times10^{-5}$ & 72 
 \end{tabular}
 \end{table}
 
+\noindent\textbf{Prop.~9 C timing, $\pm2$~dB SNR mismatch, and external $L_{\rm list}$-SLVD (\texttt{v59\_forney\_ext.npz}).} Exact scalar binary64 C Jacobian Log-MAP (\texttt{go59\_forney}, matching NumPy to $<4\times10^{-13}$) takes 195.1~\us{}/fallback for $\Lambda_{\rm conv}$ ($\le0.33, 0.81, 3.5, 9.5$~\us{} amortized at $4.5, 4.0, 3.5, 3.0$~dB) and 2363.2~\us{}/fallback for unvectorized $\Lambda_{\pi_1}$. Table~\ref{tab:ext} summarizes both the $\pm2$~dB SNR-mismatch audit and the external comparison against exact $L_{\rm list}$-SLVD (\texttt{go59\_slvd\_list}, $N=8192$/point).
+
+\begin{table}[ht]\centering\caption{Left: Proposition~9 $\pm2$~dB SNR-mismatch audit (FER/UER at 1.5~dB, $N=16{,}384$, raw 870/16; and 2.5~dB, $N=32{,}768$, raw 29/0). Right: External exact $L_{\rm list}$-SLVD vs.\ rank-32 closed-ball \textsc{SB-Post-255-QPT} ($N=8192$/point; FER count, UER count, p99~\us).}\label{tab:ext}\footnotesize\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{rrrrr}\toprule
+$\Delta_{\rm est}$ & \multicolumn{2}{c}{1.5~dB} & \multicolumn{2}{c}{2.5~dB}\\
+(dB) & SC & Q16 & SC & Q16\\\midrule
+$-2.0$ & 1810/4 & 1829/4 & 62/0 & 59/0\\
+$-1.0$ & 1223/7 & 1214/7 & 85/0 & 72/0\\
+$0.0$  & 1359/7 & 1247/6 & 175/0 & 116/0\\
+$+1.0$ & 1753/5 & 1460/6 & 314/0 & 189/0\\
+$+2.0$ & 2311/5 & 1715/4 & 586/0 & 261/0\\\bottomrule
+\end{tabular}\hspace{1.2em}
+\begin{tabular}{lrrr}\toprule
+Decoder ($N{=}8192$) & 1.5~dB & 2.0~dB & 2.5~dB\\\midrule
+SLVD ($L_{\rm list}{=}16$) & 1462/0 & 535/0 & 104/0\\
+SLVD ($L_{\rm list}{=}32$) & 1153/1 (77.6) & 369/0 (67.4) & 59/0 (35.9)\\
+SLVD ($L_{\rm list}{=}64$) & 938/1 (142.4) & 246/0 (104.1) & 38/0 (30.3)\\
+SLVD ($L_{\rm list}{=}128$) & 726/2 (265.0) & 173/0 (159.5) & 24/0 (48.1)\\
+SLVD ($L_{\rm list}{=}256$) & 554/2 & 125/1 & 14/0\\
+\textbf{Rank-32 QPT} & \textbf{410}/5 (\textbf{52.6}) & \textbf{76}/5 (\textbf{47.4}) & \textbf{9}/0 (\textbf{27.2})\\\bottomrule
+\end{tabular}
+\end{table}
+
+\newpage
 \section{Historical Controls, File Map, and 64-State Summary}
 \noindent\textbf{Historical observations and selector.} Earlier Windows replay measurements (1607 Rapid and 1609 Mixed final calls per sweep over 12 sweeps, 579 recoverable words/sweep) and the historical input-energy selector (4.22\%, 2.03\% and 4.87\% process savings over regeneration on a mixed sample) are retained solely for continuity; unlike that input-energy selector, all 25 binary64 decoders evaluated here obey exact Proposition~6 homogeneity.
 
 \begin{center}\footnotesize\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{ll}\toprule
 Reproduction entry&Scope\\\midrule
-\texttt{bench\_v57.c}&25 binary64 decoders, Thm.~2 \textsc{Dual-QPT}, 7-bit \texttt{int16} FXP, $L{=}256$ flagless, TBCC (\texttt{go57\_tbcc})\\
-\texttt{run\_v57\_experiments.py}&3-process 25-method+FXP, $L{=}256$, $2^{\pm830}/10^{\pm250}$ audit, SNR/McNemar/Forney, TBCC (\texttt{v57\_tbcc.npz})\\
+\texttt{bench\_v57.c}&25 binary64 decoders, \textsc{Dual-QPT}, \texttt{int16} FXP, $L{=}256$, TBCC, C Forney, $L_{\rm list}$-SLVD\\
+\texttt{run\_v57\_experiments.py}&3-process 25-method+FXP, $L{=}256$, $2^{\pm830}/10^{\pm250}$, SNR/McNemar, TBCC, \texttt{ext} audit\\
 \texttt{gen\_tables\_and\_figs\_v57.py}&Bonferroni bootstrap, main Tables II--V, Figs. 3--4 and supplement tables\\
 \texttt{margin.ps1}, \texttt{forest.py}&Second-match and structural audits\\\bottomrule
 \end{tabular}

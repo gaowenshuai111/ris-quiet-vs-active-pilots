@@ -1,6 +1,10 @@
 import sys, time, subprocess
+from pathlib import Path
 import numpy as np
 import ctypes as c
+
+def out_data_path(fn):
+    return str(Path('data') / fn) if Path('data').is_dir() else fn
 
 LABELS = [
     'A*', 'A*-FP', 'A*-FP-mu1', 'A*-FP-mu2', 'A*-FP-QPT', 'Lazy-SLVD',
@@ -135,7 +139,7 @@ def run_rep_main(rep):
                     print('  [Verified] Output scale invariance & exact degree-1 cost homogeneity at 2^{\pm 830} (0.0 err) and 10^{\pm 250} (<1e-11) across all 13 Order-1/2/Dual-QPT arms!', flush=True)
             else:
                 qout = np.empty(0); qcost = np.empty(0); dif = []
-            np.savez_compressed(f'v57_m{m}_r{B}_rep{rep}.npz',
+            np.savez_compressed(out_data_path(f'v57_m{m}_r{B}_rep{rep}.npz'),
                                 times=times, meas=meas, out=ref_o, cost=ref_c, u=u,
                                 qout=qout, qcost=qcost, dif=dif, labels=LABELS)
         if m == 6:
@@ -156,7 +160,7 @@ def run_rep_main(rep):
                     for mode in (0, 1):
                         fo, fc, fst = call_fxp(fxp_z, H, y, B, 1 - mode, L)
                         fmeas[mode] = fst[:, 1:4]
-                np.savez_compressed(f'v57_fxp_r{B}_rep{rep}.npz',
+                np.savez_compressed(out_data_path(f'v57_fxp_r{B}_rep{rep}.npz'),
                                     times=ftimes, meas=fmeas, out=fo, cost=fc, u=u)
     print(f'[Rep {rep}] Main 25-method + int16 FXP sweep done in {time.time() - t0:.1f}s', flush=True)
 
@@ -193,7 +197,7 @@ def run_rep_256(rep):
             o, b, st = call_go(go_z, H, mj, y, B, L)
             assert np.array_equal(b, ref_c) and np.array_equal(o, ref_o), ('L256 meas', sub_labels[idx])
             meas[idx] = st[:, 1:4]
-    np.savez_compressed(f'v57_L256_rep{rep}.npz',
+    np.savez_compressed(out_data_path(f'v57_L256_rep{rep}.npz'),
                         times=times, meas=meas, out=ref_o, cost=ref_c, u=u,
                         methods=sub_methods, labels=sub_labels)
     print(f'[Rep {rep}] L=256 Flagless 16-method benchmark done in {time.time() - t0:.1f}s', flush=True)
@@ -359,7 +363,7 @@ def run_snr_sweep():
             lat_p99[si, idx]  = np.percentile(flat, 99)
         print(f'  SNR {eb:.1f} dB (N={nw:6d}): Mean(Post/SB1/QPT/FXP)={lat_mean[si,2]:.2f}/{lat_mean[si,3]:.2f}/{lat_mean[si,4]:.2f}/{lat_mean[si,5]:.2f}us | p99={lat_p99[si,2]:.1f}/{lat_p99[si,3]:.1f}/{lat_p99[si,4]:.1f}/{lat_p99[si,5]:.1f}us | UER(r32/i16/SC1/SC2/Q1/Q2)={fer_counts[si,3,2]}/{fer_counts[si,4,2]}/{fer_counts[si,5,2]}/{fer_counts[si,6,2]}/{fer_counts[si,7,2]}/{fer_counts[si,8,2]} | McN({paired_mcnemar[si,0]},{paired_mcnemar[si,1]})', flush=True)
 
-    np.savez_compressed('v57_snr_sweep.npz',
+    np.savez_compressed(out_data_path('v57_snr_sweep.npz'),
                         ebn0_db=ebn0_db, R_eff=R_eff, fer_counts=fer_counts,
                         paired_mcnemar=paired_mcnemar,
                         lat_labels=lat_labels, lat_mean=lat_mean, lat_med=lat_med,
@@ -400,8 +404,127 @@ def run_tbcc():
         stats_tb[si] = st
         pruned_pct = 100.0 * (1.0 - st[2] / 64.0) if st[2] > 0 else 100.0
         print(f'  TBCC Eb/N0={eb:.1f} dB (N={n}): WAVA_T0={st[0]:.2f}us, WAVA_pass={100*st[3]:.2f}%, 64-wrap_scan={st[1]:.1f}us, surv_wraps={st[2]:.1f}/64 ({pruned_pct:.1f}% pruned)', flush=True)
-    np.savez_compressed('v57_tbcc.npz', ebn0_db=ebn0_tb, R_eff=R_tb, stats=stats_tb)
+    np.savez_compressed(out_data_path('v57_tbcc.npz'), ebn0_db=ebn0_tb, R_eff=R_tb, stats=stats_tb)
     print('[TBCC] Saved v57_tbcc.npz!', flush=True)
+
+def run_forney_ext():
+    assert c.windll.kernel32.SetThreadAffinityMask(c.c_void_p(-2), 128)
+    t0 = time.time()
+    L = 126; R_eff = 104.0 / 252.0
+    dll = c.CDLL('./w57_6.dll')
+    go_w = load_go('w57_6.dll')
+    fn_forney = dll.go59_forney
+    fn_forney.argtypes = [c.c_void_p, c.c_void_p, c.c_double, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p]
+    fn_forney.restype = None
+    fn_slvd = dll.go59_slvd_list
+    fn_slvd.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p]
+    fn_slvd.restype = None
+    H = make_H(6, L, 16)
+
+    # 1. Exact C/AVX2 timing & verification of Proposition 9 (Supercode & Quotient-16)
+    sig15 = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (1.5 / 10.0))))
+    y15, u15 = sim(651000, sig15, 6, L, n=16384, r=16)
+    o32_15, c32_15, _ = call_go(go_w, H, 21, y15, 32, L)
+    ok32_15 = np.isfinite(c32_15); eq32_15 = (o32_15 == u15).all(axis=1)
+    fb15 = ok32_15 & (c32_15 > 0.0)
+    y_fb = np.ascontiguousarray(y15[fb15][:1024])
+    n_fb = len(y_fb)
+    out_sc = np.zeros(n_fb, dtype=np.float64)
+    out_q16 = np.zeros(n_fb, dtype=np.float64)
+    ftimes = np.zeros(2, dtype=np.float64)
+    # Cross-check exact C against NumPy on first 128 fallback frames
+    fn_forney(y_fb[:128].ctypes.data, H.ctypes.data, sig15, 128, out_sc.ctypes.data, out_q16.ctypes.data, ftimes.ctypes.data)
+    ref_sc = compute_logZ_ex(y_fb[:128], sig15)
+    ref_q16 = compute_logZ_quot16(y_fb[:128], H, sig15)
+    err_sc = float(np.max(np.abs(out_sc[:128] - ref_sc)))
+    err_q16 = float(np.max(np.abs(out_q16[:128] - ref_q16)))
+    assert err_sc < 1e-11 and err_q16 < 1e-11, (err_sc, err_q16)
+    # Warmup + 3 timed passes on 1024 fallback frames
+    t_runs = np.zeros((3, 2))
+    fn_forney(y_fb.ctypes.data, H.ctypes.data, sig15, n_fb, out_sc.ctypes.data, out_q16.ctypes.data, ftimes.ctypes.data)
+    for r in range(3):
+        fn_forney(y_fb.ctypes.data, H.ctypes.data, sig15, n_fb, out_sc.ctypes.data, out_q16.ctypes.data, ftimes.ctypes.data)
+        t_runs[r] = ftimes
+    forney_us = np.median(t_runs, axis=0)
+    print(f'[Forney C] Verified vs NumPy (max err SC={err_sc:.2e}, Q16={err_q16:.2e}) | C single-call: SC={forney_us[0]:.1f} us, Q16={forney_us[1]:.1f} us', flush=True)
+
+    # 2. SNR-mismatch sensitivity of Proposition 9 at 1.5 dB (N=16384) and 2.5 dB (N=32768)
+    mismatch_db = np.array([-2.0, -1.0, 0.0, +1.0, +2.0])
+    # shape: [snr_idx(0=1.5,1=2.5), mismatch_idx, 4=(sc_fer, sc_uer, q16_fer, q16_uer)]
+    mismatch_res = np.zeros((2, len(mismatch_db), 4), dtype=np.int64)
+    tau_sc = 16.0 * np.log(2.0) - 3.0
+    tau_q16 = 12.0 * np.log(2.0) - 3.0
+    sig25 = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (2.5 / 10.0))))
+    y25, u25 = sim(653000, sig25, 6, L, n=32768, r=16)
+    o32_25, c32_25, _ = call_go(go_w, H, 21, y25, 32, L)
+    ok32_25 = np.isfinite(c32_25); eq32_25 = (o32_25 == u25).all(axis=1)
+    datasets = [(1.5, sig15, y15, ok32_15, eq32_15, c32_15), (2.5, sig25, y25, ok32_25, eq32_25, c32_25)]
+    for si, (eb, sig_true, yy, ok, eq, cc) in enumerate(datasets):
+        fb = ok & (cc > 0.0)
+        yf = np.ascontiguousarray(yy[fb])
+        nf = len(yf)
+        for mi, ddb in enumerate(mismatch_db):
+            # Estimated SNR = true SNR + ddb  =>  hat_sig^2 = sig_true^2 * 10^(-ddb/10)
+            sig_hat = sig_true * (10.0 ** (-ddb / 20.0))
+            sc_v = np.zeros(nf, dtype=np.float64)
+            q16_v = np.zeros(nf, dtype=np.float64)
+            tmp_t = np.zeros(2, dtype=np.float64)
+            fn_forney(yf.ctypes.data, H.ctypes.data, sig_hat, nf, sc_v.ctypes.data, q16_v.ctypes.data, tmp_t.ctypes.data)
+            eta_sc = sc_v + cc[fb] / (sig_hat * sig_hat)
+            eta_q16 = q16_v + cc[fb] / (sig_hat * sig_hat)
+            s_all = np.full(len(yy), -1e9); q_all = np.full(len(yy), -1e9)
+            s_all[fb] = eta_sc; q_all[fb] = eta_q16
+            acc_sc = ok & ((cc == 0.0) | (s_all <= tau_sc))
+            acc_q16 = ok & ((cc == 0.0) | (q_all <= tau_q16))
+            mismatch_res[si, mi] = [
+                int((~(acc_sc & eq)).sum()), int((acc_sc & ~eq).sum()),
+                int((~(acc_q16 & eq)).sum()), int((acc_q16 & ~eq).sum()),
+            ]
+        print(f'[Mismatch {eb:.1f} dB (N={len(yy)}, raw FER={(~(ok&eq)).sum()}/UER={(ok&~eq).sum()})]:', flush=True)
+        for mi, ddb in enumerate(mismatch_db):
+            r_m = mismatch_res[si, mi]
+            print(f'  est_err={ddb:+.1f} dB: SC FER={r_m[0]:4d} UER={r_m[1]:2d} | Q16 FER={r_m[2]:4d} UER={r_m[3]:2d}', flush=True)
+
+    # 3. External reference: Exact L_list-capped SLVD vs Rank-32 Closed Ball at 1.5, 2.0, 2.5 dB (N=8192)
+    slvd_snrs = np.array([1.5, 2.0, 2.5])
+    list_sizes = np.array([16, 32, 64, 128, 256])
+    # slvd_counts: [snr, len(list_sizes)+1 (last=rank32 closed ball), 2=(fer, uer)]
+    slvd_counts = np.zeros((len(slvd_snrs), len(list_sizes) + 1, 2), dtype=np.int64)
+    # slvd_lat: [snr, 4=(SLVD-32, SLVD-64, SLVD-128, SB-Post-255-QPT), 2=(mean_us, p99_us)]
+    slvd_lat = np.zeros((len(slvd_snrs), 4, 2), dtype=np.float64)
+    N_ext = 8192
+    for si, eb in enumerate(slvd_snrs):
+        sig = np.sqrt(1.0 / (2.0 * R_eff * (10.0 ** (eb / 10.0))))
+        ye, ue = sim(690000 + si * 1000, sig, 6, L, n=N_ext, r=16)
+        o_cb, c_cb, st_cb = call_go(go_w, H, 21, ye, 32, L) # warmup
+        o_cb, c_cb, st_cb = call_go(go_w, H, 21, ye, 32, L)
+        ok_cb = np.isfinite(c_cb); eq_cb = (o_cb == ue).all(axis=1)
+        slvd_counts[si, -1] = [int((~(ok_cb & eq_cb)).sum()), int((ok_cb & ~eq_cb).sum())]
+        slvd_lat[si, 3] = [float(st_cb[:, 0].mean()), float(np.percentile(st_cb[:, 0], 99))]
+
+        out_s = np.zeros((N_ext, L), dtype=np.uint8)
+        cost_s = np.zeros(N_ext, dtype=np.float64)
+        pops_s = np.zeros(N_ext, dtype=np.int32)
+        tm_s = np.zeros(N_ext, dtype=np.float64)
+        fn_slvd(ye.ctypes.data, H.ctypes.data, N_ext, 256, out_s.ctypes.data, cost_s.ctypes.data, pops_s.ctypes.data, tm_s.ctypes.data)
+        eq_s = (out_s == ue).all(axis=1)
+        for li, Lcap in enumerate(list_sizes):
+            ok_l = (pops_s > 0) & (pops_s <= Lcap)
+            slvd_counts[si, li] = [int((~(ok_l & eq_s)).sum()), int((ok_l & ~eq_s).sum())]
+        # Direct timing for L_list = 32, 64, 128 on first 2048 words (warmup + timed)
+        y2k = np.ascontiguousarray(ye[:2048])
+        for ci, Lcap in enumerate((32, 64, 128)):
+            fn_slvd(y2k.ctypes.data, H.ctypes.data, 2048, Lcap, out_s.ctypes.data, cost_s.ctypes.data, pops_s.ctypes.data, tm_s.ctypes.data)
+            fn_slvd(y2k.ctypes.data, H.ctypes.data, 2048, Lcap, out_s.ctypes.data, cost_s.ctypes.data, pops_s.ctypes.data, tm_s.ctypes.data)
+            slvd_lat[si, ci] = [float(tm_s[:2048].mean()), float(np.percentile(tm_s[:2048], 99))]
+        print(f'[Ext SLVD {eb:.1f} dB, N={N_ext}] FER(L=16/32/64/128/256 | Rank32-Ball) = '
+              f'{slvd_counts[si,0,0]}/{slvd_counts[si,1,0]}/{slvd_counts[si,2,0]}/{slvd_counts[si,3,0]}/{slvd_counts[si,4,0]} | {slvd_counts[si,5,0]} '
+              f'|| p99(L32/64/128 | QPT)={slvd_lat[si,0,1]:.1f}/{slvd_lat[si,1,1]:.1f}/{slvd_lat[si,2,1]:.1f} | {slvd_lat[si,3,1]:.1f} us', flush=True)
+
+    np.savez_compressed(out_data_path('v59_forney_ext.npz'),
+                        forney_us=forney_us, mismatch_db=mismatch_db, mismatch_res=mismatch_res,
+                        slvd_snrs=slvd_snrs, list_sizes=list_sizes, slvd_counts=slvd_counts, slvd_lat=slvd_lat)
+    print(f'[Ext Audit] Saved v59_forney_ext.npz in {time.time() - t0:.1f}s!', flush=True)
 
 if __name__ == '__main__':
     cmd = sys.argv[1]
@@ -412,6 +535,7 @@ if __name__ == '__main__':
             subprocess.check_call([sys.executable, __file__, 'l256', str(rep)])
         subprocess.check_call([sys.executable, __file__, 'snr'])
         subprocess.check_call([sys.executable, __file__, 'tbcc'])
+        subprocess.check_call([sys.executable, __file__, 'ext'])
     elif cmd == 'main':
         run_rep_main(int(sys.argv[2]))
     elif cmd == 'l256':
@@ -420,3 +544,5 @@ if __name__ == '__main__':
         run_snr_sweep()
     elif cmd == 'tbcc':
         run_tbcc()
+    elif cmd == 'ext':
+        run_forney_ext()
